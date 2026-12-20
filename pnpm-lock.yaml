@@ -41,6 +41,10 @@ importers:
       '@stellar/stellar-sdk':
         specifier: 17.4.0
         version: 17.4.0
+    devDependencies:
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
 
   apps/merchant:
     dependencies:
