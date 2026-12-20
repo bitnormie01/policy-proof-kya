@@ -1,6 +1,6 @@
-import { Address, Keypair, StrKey, Transaction, TransactionBuilder, rpc, xdr } from '@stellar/stellar-sdk';
+import { Address, BASE_FEE, Keypair, Operation, StrKey, Transaction, TransactionBuilder, rpc } from '@stellar/stellar-sdk';
 import { SmartAccountKit, MemoryStorage, createCallContractContext, createEd25519Signer,
-  createSpendingLimitParams, type TransactionResult, type WalletStorage } from 'smart-account-kit';
+  createSpendingLimitParams, signFeePayer, type WalletStorage } from 'smart-account-kit';
 import { ACCOUNT_WASM_HASH, ED25519_VERIFIER, WEBAUTHN_VERIFIER, SPENDING_LIMIT_POLICY } from '../../../packages/verifier/src/constants.js';
 import { DAILY_ABOVE_CEILING_STROOPS, DAILY_CEILING_STROOPS, LIMIT_PERIOD_LEDGERS, NETWORK, PAYMENT_STROOPS,
   RULE_ABOVE_CEILING, RULE_CAPPED, TESTNET_PASSPHRASE, TESTNET_RPC_URL, XLM_SAC } from '../src/config.js';
@@ -8,15 +8,20 @@ import { proposalText, readProposal, setupReceiptText, type AccountReceipt, type
 import { PREVIEW_ORIGIN, previewContext, reviewBytes } from './review.js';
 import { mountPublicSetupReceiptDownload } from './setup-receipt-download.js';
 import { sdkImportSummary } from './sdk-profile.js';
+import { captureSetupEnvelope, checkSetupBirth, checkSetupEnvelope, setupEnvelopeDigest, SETUP_TX_FEE_CAP_STROOPS } from './setup-envelope.js';
+import { createBoundedSetupRpc, SETUP_FRIENDBOT_URL } from './setup-transport.js';
 
 // Nonshipping source. There is deliberately NO query, build variable, storage flag, or caller-supplied unlock.
 function released(): boolean { return false; }
 let sessionClaimed = false;
-const FRIEND = 'https://friendbot.stellar.org';
 const STOP = 'Stopped. An already approved or in-flight operation may finish. Do not repeat a broadcast. Reconcile public receipts first.';
 const LOCK = 'Native setup locked. No account, request, passkey or transaction was created by this panel.';
 type Role = 'capped' | 'aboveCeiling';
-type Stage = 'check' | 'fund' | 'createA' | 'prepareA' | 'approveA' | 'createB' | 'prepareB' | 'approveB' | 'export' | 'done';
+type Stage = 'check' | 'fund' | 'register' | 'deploy' | 'connect' | 'prepare' | 'authorize' | 'submit-rule' | 'export' | 'done';
+type Captured = ReturnType<typeof captureSetupEnvelope>;
+type Held = { raw: string; sequence: string; view: Captured };
+const LOCAL_ENVELOPE_SECONDS = 30;
+const NATIVE_MIN_MS = 120000;
 
 function insist(value: unknown): asserts value { if (!value) throw new Error('Native setup unavailable'); }
 function context(): boolean {
@@ -28,13 +33,13 @@ function storage(): WalletStorage {
   return { getItem: k => values.get(k) ?? null, setItem: (k,v) => { values.set(k,v); },
     removeItem: k => { values.delete(k); } };
 }
-function makeKit(fee: Keypair, remaining: number): SmartAccountKit {
+function makeKit(fee: Keypair, remaining: number, memory: MemoryStorage): SmartAccountKit {
   insist(remaining > 0);
   return new SmartAccountKit({ rpcUrl:TESTNET_RPC_URL, networkPassphrase:TESTNET_PASSPHRASE, accountWasmHash:ACCOUNT_WASM_HASH,
     acceptedWasmHashes:[ACCOUNT_WASM_HASH], acceptedBirthWasmHashes:[ACCOUNT_WASM_HASH], webauthnVerifierAddress:WEBAUTHN_VERIFIER,
     ed25519VerifierAddress:ED25519_VERIFIER, allowedOrigins:[PREVIEW_ORIGIN], rpId:'localhost', rpName:'Policy-Proof KYA Testnet',
-    deployerSecret:fee.secret(), defaultPolicies:[], storage:new MemoryStorage(), externalSignerStorage:storage(),
-    sessionExpiryMs:remaining, timeoutInSeconds:30, indexerUrl:false, horizonUrl:false });
+    deployerSecret:fee.secret(), defaultPolicies:[], storage:memory, externalSignerStorage:storage(),
+    sessionExpiryMs:remaining, timeoutInSeconds:LOCAL_ENVELOPE_SECONDS, indexerUrl:false, horizonUrl:false });
 }
 function roleRule(p: PublicProposal, role: Role) {
   return role === 'capped' ? { name:RULE_CAPPED, cap:DAILY_CEILING_STROOPS, agent:p.cappedAgent }
@@ -46,31 +51,28 @@ function prepare(kit: SmartAccountKit, p: PublicProposal, role: Role) {
   return kit.rules.add(createCallContractContext(XLM_SAC),name,
     [createEd25519Signer(ED25519_VERIFIER,StrKey.decodeEd25519PublicKey(agent))],new Map([[SPENDING_LIMIT_POLICY,policy]]));
 }
-// Local re-read, never cloud/birth/rule proof. No raw SDK/auth object leaves this function.
-async function observed(server: rpc.Server, result: TransactionResult | undefined, source: string,
-  account: string, kind: 'birth'|'rule', note: (hash:string)=>void, alive: () => void): Promise<string> {
-  if (result?.hash && /^[0-9a-f]{64}$/.test(result.hash) && result.hash.length === 64) note(result.hash);
-  insist(result?.success && result.hash.length === 64 && /^[0-9a-f]{64}$/.test(result.hash));
-  const hash = result.hash; alive();
-  insist((await server.getNetwork()).passphrase === TESTNET_PASSPHRASE);
-  alive(); const r = await server.getTransaction(hash);
-  insist(r.status === rpc.Api.GetTransactionStatus.SUCCESS && r.txHash === hash && !r.feeBump &&
-    Number.isSafeInteger(r.ledger) && r.ledger > 0 && (result.ledger === undefined || result.ledger === r.ledger));
-  const tx = TransactionBuilder.fromXdr(r.envelopeXdr,TESTNET_PASSPHRASE);
-  insist(tx instanceof Transaction && tx.source === source && tx.operations.length === 1 && xdr.encodeBytes(tx.hash(),'hex') === hash);
+function ruleOperation(tx: unknown, account: string) {
+  insist(tx instanceof Transaction && tx.operations.length === 1);
   const op = tx.operations[0];
-  insist(op.type === 'invokeHostFunction' && (!op.source || op.source === source));
-  if (kind === 'birth') {
-    insist(op.func.type === 'hostFunctionTypeCreateContractV2' && r.returnValue?.type === 'scvAddress' &&
-      Address.fromScVal(r.returnValue).toString() === account);
-  } else {
-    insist(op.func.type === 'hostFunctionTypeInvokeContract');
-    const c = op.func.invokeContract;
-    insist(c.functionName.toString() === 'add_context_rule' && Address.fromScAddress(c.contractAddress).toString() === account);
-  }
-  return hash;
+  insist(op.type === 'invokeHostFunction' && !op.source && op.func.type === 'hostFunctionTypeInvokeContract');
+  const call = op.func.invokeContract;
+  insist(Address.fromScAddress(call.contractAddress).toString() === account && call.functionName.toString() === 'add_context_rule');
+  return op;
 }
-const createOptions = { autoSubmit:true, autoFund:false, forceMethod:'rpc',
+
+function ownAuth(op: ReturnType<typeof ruleOperation>, account: string, signed: boolean) {
+  insist(op.auth?.length === 1 && op.func.type === 'hostFunctionTypeInvokeContract');
+  const entry = op.auth[0], c = entry.credentials;
+  insist(c.type === 'sorobanCredentialsAddress' || c.type === 'sorobanCredentialsAddressV2');
+  const address = c.type === 'sorobanCredentialsAddress' ? c.address : c.addressV2;
+  const root = entry.rootInvocation.function;
+  insist(Address.fromScAddress(address.address).toString() === account &&
+    (signed ? address.signature.type !== 'scvVoid' : address.signature.type === 'scvVoid') &&
+    root.type === 'sorobanAuthorizedFunctionTypeContractFn' &&
+    root.contractFn.toXdr('base64') === op.func.invokeContract.toXdr('base64'));
+  return { entries:op.auth, invocation:entry.rootInvocation.toXdr('base64'), nonce:address.nonce.toString() };
+}
+const createOptions = { autoSubmit:false, autoFund:false, forceMethod:'rpc',
   authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'required'} } as const;
 
 export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, separateDigest: string): Promise<() => void> {
@@ -81,15 +83,21 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
   const listeners = new AbortController();
   const timer: {id?:number} = {};
   let closed = false, busy = false, stage: Stage = 'check';
-  let fee: Keypair | undefined, server: rpc.Server | undefined, kit: SmartAccountKit | undefined;
-  let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
-  let birth: {account:string;deployTx:string} | undefined, A: AccountReceipt | undefined, B: AccountReceipt | undefined;
+  let fee: Keypair | undefined, read: ReturnType<typeof createBoundedSetupRpc> | undefined;
+  let kit: SmartAccountKit | undefined, memory: MemoryStorage | undefined, credential: string | undefined;
+  let prepared: Awaited<ReturnType<typeof prepare>> | undefined, envelope: Held | undefined;
+  let account: string | undefined, birthHash: string | undefined, A: AccountReceipt | undefined, B: AccountReceipt | undefined;
+  let role: Role = 'capped';
+  function clearRole() {
+    kit = undefined; memory = undefined; credential = undefined; prepared = undefined;
+    envelope = undefined; account = undefined; birthHash = undefined;
+  }
   function stop() {
     if (closed) return;
     closed = true; go.disabled = cancel.disabled = true;
     status.textContent = released() ? STOP : LOCK;
     listeners.abort(); if (timer.id !== undefined) window.clearTimeout(timer.id);
-    fee = undefined; server = undefined; kit = undefined; prepared = undefined; birth = undefined; A = undefined; B = undefined;
+    read?.close(); read = undefined; fee = undefined; A = undefined; B = undefined; clearRole();
   }
   cancel.addEventListener('click',stop,{signal:listeners.signal});
   window.addEventListener('pagehide',stop,{signal:listeners.signal});
@@ -105,6 +113,7 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
     'XLM asset: ' + XLM_SAC, 'A: ' + p.cappedAgent + ' / ' + DAILY_CEILING_STROOPS + ' stroops', 'B: ' + p.aboveCeilingAgent + ' / ' + DAILY_ABOVE_CEILING_STROOPS + ' stroops',
     'Each cap lasts per ' + LIMIT_PERIOD_LEDGERS + ' ledgers; B is capped but above the merchant ceiling.',
     'Each fresh account retains a distinct native owner. Only your temporary local Testnet fee account pays network fees.',
+    'Fee cap: ' + SETUP_TX_FEE_CAP_STROOPS + ' test stroops per transaction, 0.8 test XLM for all four at most; Friendbot is separate.',
     'No agent payment or uncapped rule is authorized by these setup actions.',
     'Testnet records can permanently expose public credential metadata. Passkeys can persist or sync. No guarantee of hardware attestation.',
     'No PIN, key, biometric or credential data should be entered into this page or chat. Use only your genuine OS/browser prompt.',
@@ -125,67 +134,160 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
     // A public candidate, not a verified result; do not automatically replay a failure.
     hints.textContent += '\nPublic transaction hash (reconcile against Testnet): ' + hash;
   }
+  function requireNativeTime() {
+    alive();
+    insist(p.expiresAtMs - Date.now() >= NATIVE_MIN_MS && monoEnd - performance.now() >= NATIVE_MIN_MS);
+  }
+  async function scopedSubmit(held: Held, payer: string, kind: 'deploy'|'rule', target: string) {
+    insist(read);
+    const server = read.server;
+    const latestAccount = await server.getAccount(payer);
+    alive();
+    const next = (BigInt(latestAccount.sequenceNumber()) + 1n).toString();
+    const checked = captureSetupEnvelope(held.raw,payer,next,Date.now(),p.expiresAtMs);
+    insist(next === held.sequence && checked.publicHash === held.view.publicHash);
+    const digest = await setupEnvelopeDigest(held.raw);
+    alive();
+    const write = createBoundedSetupRpc(checked.expiryMs,listeners.signal,{kind:'envelope',sha256:digest});
+    try {
+      note(checked.publicHash);
+      const sent = await write.server.sendTransaction(checked.tx);
+      alive(); insist(sent.status === 'PENDING' && sent.hash === checked.publicHash);
+    } finally { write.close(); }
+    const observed = await server.pollTransaction(checked.publicHash,{attempts:8});
+    alive();
+    insist(observed.status === rpc.Api.GetTransactionStatus.SUCCESS && !observed.feeBump &&
+      observed.txHash === checked.publicHash && Number.isSafeInteger(observed.ledger) && observed.ledger > 0 &&
+      observed.envelopeXdr.toXdr('base64') === held.raw);
+    if (kind === 'deploy') insist(observed.returnValue?.type === 'scvAddress' && Address.fromScVal(observed.returnValue).toString() === target);
+    return {hash:checked.publicHash,ledger:observed.ledger};
+  }
   async function step() {
     alive();
     if (stage === 'check') {
       insist(sdkImportSummary().startsWith('Offline SDK profile') && typeof PublicKeyCredential !== 'undefined' &&
         await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
       alive();
-      const s = new rpc.Server(TESTNET_RPC_URL,{allowHttp:false,timeout:10000});
-      insist((await s.getHealth()).status === 'healthy'); alive();
-      insist((await s.getNetwork()).passphrase === TESTNET_PASSPHRASE);
-      alive(); server = s; fee = Keypair.random();
+      const owned = createBoundedSetupRpc(p.expiresAtMs,listeners.signal,{kind:'none'});
+      read = owned;
+      insist((await owned.server.getHealth()).status === 'healthy'); alive();
+      insist((await owned.server.getNetwork()).passphrase === TESTNET_PASSPHRASE);
+      alive(); fee = Keypair.random();
       insist(![p.payTo,p.cappedAgent,p.aboveCeilingAgent].includes(fee.publicKey()));
       button('fund','Request Testnet Friendbot funds only for this new fee account: ' + fee.publicKey()); return;
     }
-    insist(server && fee);
-    const s = server, payer = fee;
+    insist(read && fee);
+    const s = read.server, payer = fee, payerAddress = payer.publicKey();
     if (stage === 'fund') {
-      insist((await s.getNetwork()).passphrase === TESTNET_PASSPHRASE); alive();
-      // Single write attempt; a lost response fails closed, never requests it again.
-      const funded = await s.requestAirdrop(payer.publicKey(),FRIEND);
-      insist(funded.accountId() === payer.publicKey()); alive();
-      const entry = await s.getAccountEntry(payer.publicKey());
+      const write = createBoundedSetupRpc(p.expiresAtMs,listeners.signal,{kind:'friendbot',feeAddress:payerAddress});
+      try {
+        const funded = await write.server.requestAirdrop(payerAddress,SETUP_FRIENDBOT_URL);
+        alive(); insist(funded.accountId() === payerAddress);
+      } finally { write.close(); }
+      const entry = await s.getAccountEntry(payerAddress);
       insist(entry.balance > 0n); alive();
-      button('createA','Register a new project-only platform passkey A and deploy account A on Testnet'); return;
+      button('register','Register Testnet platform passkey A only; no deployment yet'); return;
     }
-    if (stage === 'createA' || stage === 'createB') {
-      const role = stage === 'createA' ? 'capped' : 'aboveCeiling';
-      const k = makeKit(payer,p.expiresAtMs-Date.now());
+    if (stage === 'register') {
+      requireNativeTime();
+      const pendingStore = new MemoryStorage(), k = makeKit(payer,p.expiresAtMs-Date.now(),pendingStore);
       const result = await k.createWallet('Policy-Proof KYA Testnet','KYA-' + p.runId.slice(0,12) + '-' + role,createOptions);
-      insist(StrKey.isValidContract(result.contractId));
-      const hash = await observed(s,result.submitResult,payer.publicKey(),result.contractId,'birth',note,alive);
-      alive(); insist(A?.account !== result.contractId);
-      kit = k; birth = {account:result.contractId,deployTx:hash};
-      button(role === 'capped' ? 'prepareA':'prepareB','Prepare the displayed scoped rule for ' + birth.account + ' (read/simulation only)'); return;
+      alive();
+      insist(result.submitResult === undefined && result.fundResult === undefined && result.signedTransaction &&
+        StrKey.isValidContract(result.contractId) && A?.account !== result.contractId && !k.isConnected);
+      const pending = await pendingStore.get(result.credentialId);
+      alive();
+      insist(pending?.deploymentStatus === 'pending' && pending.isPrimary === true && pending.contractId === result.contractId &&
+        pending.birthWasmHash === ACCOUNT_WASM_HASH && pending.birthConstructorArgsHash && !pending.creationTransactionHash);
+      const latest = await s.getAccount(payerAddress);
+      alive();
+      const next = (BigInt(latest.sequenceNumber()) + 1n).toString();
+      const view = captureSetupEnvelope(result.signedTransaction,payerAddress,next,Date.now(),p.expiresAtMs);
+      checkSetupBirth(view.op,payerAddress,result.contractId,ACCOUNT_WASM_HASH,pending.birthConstructorArgsHash);
+      kit = k; memory = pendingStore; credential = result.credentialId; account = result.contractId;
+      envelope = { raw:result.signedTransaction,sequence:next,view };
+      button('deploy','Deploy ' + role + ' account ' + account + ': fee ' + view.tx.fee + ' stroops, sequence ' + next +
+        ', expires ' + new Date(view.expiryMs).toISOString()); return;
     }
-    if (stage === 'prepareA' || stage === 'prepareB') {
-      insist(kit && birth); const role = stage === 'prepareA' ? 'capped':'aboveCeiling';
+    if (stage === 'export') {
+      insist(A && B);
+      const text = setupReceiptText({version:1,network:NETWORK,runId:p.runId,
+        proposalSha256:review.fingerprint,capped:A,aboveCeiling:B});
+      const exportArea = document.createElement('div');
+      host.append(exportArea);
+      alive(); button('done','Prepared public handoff; no cloud proof or payment yet');
+      read.close(); read = undefined; fee = undefined; A = undefined; B = undefined;
+      await mountPublicSetupReceiptDownload(exportArea,review,text,listeners.signal);
+      alive(); status.textContent = 'Only the public setup receipt is available for download.'; return;
+    }
+    insist(kit && memory && credential && account);
+    if (stage === 'deploy') {
+      insist(envelope);
+      const confirmed = await scopedSubmit(envelope,payerAddress,'deploy',account);
+      alive();
+      await memory.update(credential,{creationTransactionHash:confirmed.hash,creationLedger:confirmed.ledger});
+      alive(); birthHash = confirmed.hash; envelope = undefined;
+      button('connect','Freshly verify your native owner for ' + account + ' (no transaction)'); return;
+    }
+    insist(birthHash);
+    if (stage === 'connect') {
+      requireNativeTime();
+      const connected = await kit.connectWallet({credentialId:credential,contractId:account,fresh:true});
+      alive(); insist(connected?.contractId === account && connected.credentialId === credential && kit.contractId === account);
+      button('prepare','Prepare the displayed scoped rule for ' + account + ' (simulation only)'); return;
+    }
+    if (stage === 'prepare') {
       const tx = await prepare(kit,p,role);
-      alive(); prepared = tx;
+      alive(); ownAuth(ruleOperation(tx.built,account),account,false);
+      prepared = tx;
       const rule = roleRule(p,role);
-      button(role === 'capped' ? 'approveA':'approveB','Approve ' + rule.name + ' on ' + birth.account + ' for ' + rule.agent +
-        ', only ' + XLM_SAC + ', limit ' + rule.cap + ' stroops per ' + LIMIT_PERIOD_LEDGERS + ' ledgers'); return;
+      button('authorize','Authorize ' + rule.name + ' on ' + account + ' for ' + rule.agent +
+        ', only ' + XLM_SAC + ', limit ' + rule.cap + ' stroops per ' + LIMIT_PERIOD_LEDGERS + ' ledgers; no submission yet'); return;
     }
-    if (stage === 'approveA' || stage === 'approveB') {
-      insist(kit && birth && prepared); const pending = birth, role = stage === 'approveA' ? 'capped':'aboveCeiling';
-      const result = await kit.signAndSubmitAdmin(prepared,{forceMethod:'rpc'});
-      const hash = await observed(s,result,payer.publicKey(),pending.account,'rule',note,alive);
-      alive(); const row = {account:pending.account,deployTx:pending.deployTx,adminTx:hash};
-      kit = undefined; prepared = undefined; birth = undefined;
-      if (role === 'capped') { A = row; button('createB','Register a separate project-only platform passkey B and deploy account B on Testnet'); }
-      else { B = row; button('export','Show only the public handoff receipt (requires independent cloud verification)'); }
+    if (stage === 'authorize') {
+      insist(prepared); requireNativeTime();
+      const initial = ruleOperation(prepared.built,account);
+      const expected = ownAuth(initial,account,false), original = initial.func.toXdr('base64');
+      const approved = await kit.signAdmin(prepared);
+      alive();
+      const signedOp = ruleOperation(approved.built,account), authorized = ownAuth(signedOp,account,true);
+      insist(signedOp.func.toXdr('base64') === original && authorized.invocation === expected.invocation && authorized.nonce === expected.nonce);
+      prepared = undefined;
+      const source = await s.getAccount(payerAddress);
+      alive();
+      const next = (BigInt(source.sequenceNumber()) + 1n).toString();
+      const draft = new TransactionBuilder(source,{fee:BASE_FEE,networkPassphrase:TESTNET_PASSPHRASE})
+        .addOperation(Operation.invokeHostFunction({func:signedOp.func,auth:authorized.entries}))
+        .setTimeout(LOCAL_ENVELOPE_SECONDS).build();
+      const simulation = await s.simulateTransaction(draft,undefined,'enforce',true);
+      alive();
+      insist(rpc.Api.isSimulationSuccess(simulation) && !rpc.Api.isSimulationRestore(simulation));
+      const tx = rpc.assembleTransaction(draft,simulation).build();
+      const exact = checkSetupEnvelope(tx,payerAddress,next,Date.now(),p.expiresAtMs);
+      insist(exact.func.toXdr('base64') === original && exact.auth?.length === authorized.entries.length &&
+        exact.auth.every((entry,i)=>entry.toXdr('base64') === authorized.entries[i].toXdr('base64')));
+      signFeePayer(tx,payer,{shouldUseFeeSponsoring:()=>false,hasSourceAccountAuth:()=>false},{forceMethod:'rpc'});
+      const raw = tx.toXdr(), view = captureSetupEnvelope(raw,payerAddress,next,Date.now(),p.expiresAtMs);
+      envelope = {raw,sequence:next,view};
+      button('submit-rule','Submit authorized ' + roleRule(p,role).name + ' on ' + account +
+        ': fee ' + view.tx.fee + ' stroops, sequence ' + next + ', expires ' + new Date(view.expiryMs).toISOString()); return;
+    }
+    if (stage === 'submit-rule') {
+      insist(envelope);
+      const sent = await scopedSubmit(envelope,payerAddress,'rule',account);
+      alive();
+      const row = {account,deployTx:birthHash,adminTx:sent.hash};
+      await kit.disconnect();
+      alive(); clearRole();
+      if (role === 'capped') {
+        A = row; role = 'aboveCeiling';
+        button('register','Register a separate Testnet platform passkey B only; no deployment yet');
+      } else {
+        B = row; button('export','Prepare only the public setup receipt (requires independent cloud verification)');
+      }
       return;
     }
-    insist(stage === 'export' && A && B);
-    const text = setupReceiptText({version:1,network:NETWORK,runId:p.runId,
-      proposalSha256:review.fingerprint,capped:A,aboveCeiling:B});
-    const exportArea = document.createElement('div');
-    host.append(exportArea);
-    alive(); button('done','Prepared public handoff; no cloud proof or payment yet');
-    fee = undefined; server = undefined; A = undefined; B = undefined;
-    await mountPublicSetupReceiptDownload(exportArea,review,text,listeners.signal);
-    alive(); status.textContent = 'Only the public setup receipt is available for download.';
+    throw new Error(LOCK);
   }
   button('check','Check your platform and Testnet network; prepare a new RAM-only local fee account');
   go.addEventListener('click',async event => {
