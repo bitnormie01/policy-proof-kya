@@ -20,8 +20,11 @@ const LOCK = 'Native setup locked. No account, request, passkey or transaction w
 type Role = 'capped' | 'aboveCeiling';
 type Stage = 'check' | 'fund' | 'register' | 'deploy' | 'connect' | 'prepare' | 'authorize' | 'submit-rule' | 'export' | 'done';
 type Captured = ReturnType<typeof captureSetupEnvelope>;
-type Held = { raw: string; sequence: string; view: Captured };
+type Held = { raw: string; sequence: string; view: Captured;
+  authority?: { referenceLedger: number; expirationLedger: number } };
 const LOCAL_ENVELOPE_SECONDS = 30;
+export const SETUP_ADMIN_AUTH_LEDGERS = 12;
+const MAX_LEDGER = 0xffffffff;
 const NATIVE_MIN_MS = 120000;
 
 function insist(value: unknown): asserts value { if (!value) throw new Error('Native setup unavailable'); }
@@ -41,6 +44,7 @@ function makeKit(fee: Keypair, remaining: number, memory: MemoryStorage,
     acceptedWasmHashes:[ACCOUNT_WASM_HASH], acceptedBirthWasmHashes:[ACCOUNT_WASM_HASH], webauthnVerifierAddress:WEBAUTHN_VERIFIER,
     ed25519VerifierAddress:ED25519_VERIFIER, allowedOrigins:[PREVIEW_ORIGIN], rpId:'localhost', rpName:'Policy-Proof KYA Testnet',
     deployerSecret:fee.secret(), defaultPolicies:[], storage:memory, externalSignerStorage:storage(), webAuthn,
+    signatureExpirationLedgers:SETUP_ADMIN_AUTH_LEDGERS,
     sessionExpiryMs:remaining, timeoutInSeconds:LOCAL_ENVELOPE_SECONDS, indexerUrl:false, horizonUrl:false });
 }
 function roleRule(p: PublicProposal, role: Role) {
@@ -62,17 +66,31 @@ function ruleOperation(tx: unknown, account: string) {
   return op;
 }
 
+// The pinned policy's install is a direct account-to-policy call. The host handles
+// its invoker authorization; no child belongs to the externally approved tree.
+export function setupAuthorizationIsRootOnly(root: import('@stellar/stellar-sdk').xdr.SorobanAuthorizedInvocation): boolean {
+  return root.subInvocations.length === 0;
+}
+
+// Separate ledger bound: this does not replace the 30-second transaction envelope.
+export function setupAuthorizationLedgerWindow(reference: number, expiration: number, at: number): boolean {
+  return Number.isSafeInteger(reference) && reference > 0 && reference <= MAX_LEDGER - SETUP_ADMIN_AUTH_LEDGERS &&
+    expiration === reference + SETUP_ADMIN_AUTH_LEDGERS && Number.isSafeInteger(at) && at >= reference && at < expiration;
+}
+
 function ownAuth(op: ReturnType<typeof ruleOperation>, account: string, signed: boolean) {
   insist(op.auth?.length === 1 && op.func.type === 'hostFunctionTypeInvokeContract');
   const entry = op.auth[0], c = entry.credentials;
   insist(c.type === 'sorobanCredentialsAddress' || c.type === 'sorobanCredentialsAddressV2');
   const address = c.type === 'sorobanCredentialsAddress' ? c.address : c.addressV2;
   const root = entry.rootInvocation.function;
-  insist(Address.fromScAddress(address.address).toString() === account &&
+  insist(setupAuthorizationIsRootOnly(entry.rootInvocation) &&
+    Address.fromScAddress(address.address).toString() === account &&
     (signed ? address.signature.type !== 'scvVoid' : address.signature.type === 'scvVoid') &&
     root.type === 'sorobanAuthorizedFunctionTypeContractFn' &&
     root.contractFn.toXdr('base64') === op.func.invokeContract.toXdr('base64'));
-  return { entries:op.auth, invocation:entry.rootInvocation.toXdr('base64'), nonce:address.nonce.toString() };
+  return { entries:op.auth, invocation:entry.rootInvocation.toXdr('base64'), nonce:address.nonce.toString(),
+    expirationLedger:address.signatureExpirationLedger };
 }
 const createOptions = { autoSubmit:false, autoFund:false, forceMethod:'rpc',
   authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'required'} } as const;
@@ -154,6 +172,13 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
     insist(next === held.sequence && checked.publicHash === held.view.publicHash);
     const digest = await setupEnvelopeDigest(held.raw);
     alive();
+    if (kind === 'rule') {
+      insist(held.authority);
+      const { referenceLedger, expirationLedger } = held.authority;
+      const tip = await server.getLatestLedger();
+      alive();
+      insist(setupAuthorizationLedgerWindow(referenceLedger,expirationLedger,tip.sequence));
+    }
     const write = createBoundedSetupRpc(checked.expiryMs,listeners.signal,{kind:'envelope',sha256:digest});
     try {
       note(checked.publicHash);
@@ -257,11 +282,16 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
       insist(prepared); requireNativeTime();
       const initial = ruleOperation(prepared.built,account);
       const expected = ownAuth(initial,account,false), original = initial.func.toXdr('base64');
+      const referenceLedger = (await s.getLatestLedger()).sequence;
+      requireNativeTime();
+      const expiration = referenceLedger + SETUP_ADMIN_AUTH_LEDGERS;
+      insist(setupAuthorizationLedgerWindow(referenceLedger,expiration,referenceLedger));
       const existingKit = kit, draftRule = prepared;
-      const approved = await owner.run({kind:'authorize',credential},()=>existingKit.signAdmin(draftRule));
+      const approved = await owner.run({kind:'authorize',credential},()=>existingKit.signAdmin(draftRule,{expiration}));
       alive();
       const signedOp = ruleOperation(approved.built,account), authorized = ownAuth(signedOp,account,true);
-      insist(signedOp.func.toXdr('base64') === original && authorized.invocation === expected.invocation && authorized.nonce === expected.nonce);
+      insist(signedOp.func.toXdr('base64') === original && authorized.invocation === expected.invocation &&
+        authorized.nonce === expected.nonce && authorized.expirationLedger === expiration);
       prepared = undefined;
       const source = await s.getAccount(payerAddress);
       alive();
@@ -271,16 +301,18 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
         .setTimeout(LOCAL_ENVELOPE_SECONDS).build();
       const simulation = await s.simulateTransaction(draft,undefined,'enforce',true);
       alive();
-      insist(rpc.Api.isSimulationSuccess(simulation) && !rpc.Api.isSimulationRestore(simulation));
+      insist(rpc.Api.isSimulationSuccess(simulation) && !rpc.Api.isSimulationRestore(simulation) &&
+        setupAuthorizationLedgerWindow(referenceLedger,expiration,simulation.latestLedger));
       const tx = rpc.assembleTransaction(draft,simulation).build();
       const exact = checkSetupEnvelope(tx,payerAddress,next,Date.now(),p.expiresAtMs);
       insist(exact.func.toXdr('base64') === original && exact.auth?.length === authorized.entries.length &&
         exact.auth.every((entry,i)=>entry.toXdr('base64') === authorized.entries[i].toXdr('base64')));
       signFeePayer(tx,payer,{shouldUseFeeSponsoring:()=>false,hasSourceAccountAuth:()=>false},{forceMethod:'rpc'});
       const raw = tx.toXdr(), view = captureSetupEnvelope(raw,payerAddress,next,Date.now(),p.expiresAtMs);
-      envelope = {raw,sequence:next,view};
+      envelope = {raw,sequence:next,view,authority:{referenceLedger,expirationLedger:expiration}};
       button('submit-rule','Submit authorized ' + roleRule(p,role).name + ' on ' + account +
-        ': fee ' + view.tx.fee + ' stroops, sequence ' + next + ', expires ' + new Date(view.expiryMs).toISOString()); return;
+        ': fee ' + view.tx.fee + ' stroops, sequence ' + next + ', expires ' + new Date(view.expiryMs).toISOString() +
+        '; authorization stops at ledger ' + expiration); return;
     }
     if (stage === 'submit-rule') {
       insist(envelope);
