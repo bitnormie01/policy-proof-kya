@@ -47,6 +47,12 @@ importers:
       '@x402/core':
         specifier: 2.34.0
         version: 2.34.0
+      smart-account-kit:
+        specifier: 0.11.1
+        version: 0.11.1
+      smart-account-kit-bindings:
+        specifier: 0.6.0
+        version: 0.6.0(@stellar/stellar-sdk@17.4.0)
     devDependencies:
       esbuild:
         specifier: 0.28.2
@@ -493,6 +499,9 @@ packages:
         optional: true
       viem:
         optional: true
+
+  '@simplewebauthn/browser@13.3.0':
+    resolution: {integrity: sha512-BE/UWv6FOToAdVk0EokzkqQQDOWtNydYlY6+OrmiZ5SCNmb41VehttboTetUM3T/fr6EAFYVXjz4My2wg230rQ==}
 
   '@stellar/js-xdr@5.0.0':
     resolution: {integrity: sha512-HBDNKnxr+ecdaEmbZ0mcKkirOF8tXXEbWSw34P3wT40Tn3g+u+cCH17xAWZymzscq8cojHB8340pR8QNVaD32w==}
@@ -1356,6 +1365,20 @@ packages:
     resolution: {integrity: sha512-6x6dK6zJdpTzF4sQeNYxwtvBzf6Eg4GtlesS94HOvTudUeyK2WXAaIfmDgsyslYrRBeFIlsi54AYsFGUuhmvrQ==}
     engines: {node: '>= 0.4'}
 
+  smart-account-kit-bindings@0.6.0:
+    resolution: {integrity: sha512-xjlX58NNYLNK7OJnn3rwjs/NWuWE6+4b+pM6CaG6M7IVX8N7laQ2LTYXIaxe/rSzCjKXrJZGQ8k1eMrn0XOQ/A==}
+    peerDependencies:
+      '@stellar/stellar-sdk': 17.4.0
+
+  smart-account-kit@0.11.1:
+    resolution: {integrity: sha512-R9lqv4u35cEmKgJFGF+9pXlf/A5Mx8zkopUfYfWpR1AmdIg7J6mqo9Qz44zOvYkAxXRP+cRYaTzAsC7929CSPA==}
+    engines: {node: '>=22.12.0', pnpm: '>=10.0.0'}
+    peerDependencies:
+      '@creit-tech/stellar-wallets-kit': '>=2.6.0 <3.0.0'
+    peerDependenciesMeta:
+      '@creit-tech/stellar-wallets-kit':
+        optional: true
+
   smol-toml@1.9.1:
     resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
     engines: {node: '>= 18'}
@@ -1836,6 +1859,8 @@ snapshots:
       '@signinwithethereum/siwe-parser': 4.2.1
     optionalDependencies:
       viem: 2.58.14(typescript@6.0.3)(zod@4.6.7)
+
+  '@simplewebauthn/browser@13.3.0': {}
 
   '@stellar/js-xdr@5.0.0': {}
 
@@ -2814,6 +2839,19 @@ snapshots:
       side-channel-list: 1.0.1
       side-channel-map: 1.0.1
       side-channel-weakmap: 1.0.2
+
+  smart-account-kit-bindings@0.6.0(@stellar/stellar-sdk@17.4.0):
+    dependencies:
+      '@stellar/stellar-sdk': 17.4.0
+
+  smart-account-kit@0.11.1:
+    dependencies:
+      '@simplewebauthn/browser': 13.3.0
+      '@stellar/stellar-sdk': 17.4.0
+      smart-account-kit-bindings: 0.6.0(@stellar/stellar-sdk@17.4.0)
+    transitivePeerDependencies:
+      - debug
+      - supports-color
 
   smol-toml@1.9.1: {}
 

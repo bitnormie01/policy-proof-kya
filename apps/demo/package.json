@@ -6,7 +6,9 @@
   "dependencies": {
     "@ppkya/verifier": "workspace:*",
     "@stellar/stellar-sdk": "17.4.0",
-    "@x402/core": "2.34.0"
+    "@x402/core": "2.34.0",
+    "smart-account-kit": "0.11.1",
+    "smart-account-kit-bindings": "0.6.0"
   },
   "devDependencies": {
     "esbuild": "0.28.2"
