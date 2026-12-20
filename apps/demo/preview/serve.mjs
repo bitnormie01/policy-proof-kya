@@ -12,10 +12,20 @@ const exactHeader = (req, name, value, optional = false) => {
 // Only tests inject a shorter deadline. The packaged entrypoint always uses 60 seconds.
 // No file paths, user-supplied ports, request logs, CORS, browser launch or persistent state.
 export async function serveOnce(html, scriptHash, announce, ttl = 60000) {
+  return serveReviewedOnce(html, scriptHash, announce, ttl, "'none'");
+}
+
+// Cloud-only production-shaped review. No runtime option can enable a credential operation.
+export async function serveNativeReviewOnce(html, scriptHash, announce) {
+  return serveReviewedOnce(html, scriptHash, announce, 60000, 'https://soroban-testnet.stellar.org https://friendbot.stellar.org');
+}
+
+async function serveReviewedOnce(html, scriptHash, announce, ttl, connectSources) {
   const path = '/' + randomBytes(24).toString('hex');
   const page = Buffer.from(html, 'utf8');
   const csp = "default-src 'none'; script-src 'sha256-" + scriptHash +
-    "'; connect-src 'none'; img-src data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; worker-src 'none'";
+    "'; connect-src " + connectSources +
+    "; img-src data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; worker-src 'none'";
   const peers = new Set();
   let consumed = false;
   return await new Promise((resolve, reject) => {
