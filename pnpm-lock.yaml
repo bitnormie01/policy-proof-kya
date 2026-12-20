@@ -41,6 +41,9 @@ importers:
       '@ppkya/verifier':
         specifier: workspace:*
         version: link:../../packages/verifier
+      '@simplewebauthn/browser':
+        specifier: 13.3.0
+        version: 13.3.0
       '@stellar/stellar-sdk':
         specifier: 17.4.0
         version: 17.4.0

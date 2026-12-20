@@ -10,6 +10,7 @@ import { mountPublicSetupReceiptDownload } from './setup-receipt-download.js';
 import { sdkImportSummary } from './sdk-profile.js';
 import { captureSetupEnvelope, checkSetupBirth, checkSetupEnvelope, setupEnvelopeDigest, SETUP_TX_FEE_CAP_STROOPS } from './setup-envelope.js';
 import { createBoundedSetupRpc, SETUP_FRIENDBOT_URL } from './setup-transport.js';
+import { createSetupCeremonyGuard } from './setup-ceremony.js';
 
 // Nonshipping source. There is deliberately NO query, build variable, storage flag, or caller-supplied unlock.
 function released(): boolean { return false; }
@@ -33,12 +34,13 @@ function storage(): WalletStorage {
   return { getItem: k => values.get(k) ?? null, setItem: (k,v) => { values.set(k,v); },
     removeItem: k => { values.delete(k); } };
 }
-function makeKit(fee: Keypair, remaining: number, memory: MemoryStorage): SmartAccountKit {
+function makeKit(fee: Keypair, remaining: number, memory: MemoryStorage,
+  webAuthn:ReturnType<typeof createSetupCeremonyGuard>['webAuthn']): SmartAccountKit {
   insist(remaining > 0);
   return new SmartAccountKit({ rpcUrl:TESTNET_RPC_URL, networkPassphrase:TESTNET_PASSPHRASE, accountWasmHash:ACCOUNT_WASM_HASH,
     acceptedWasmHashes:[ACCOUNT_WASM_HASH], acceptedBirthWasmHashes:[ACCOUNT_WASM_HASH], webauthnVerifierAddress:WEBAUTHN_VERIFIER,
     ed25519VerifierAddress:ED25519_VERIFIER, allowedOrigins:[PREVIEW_ORIGIN], rpId:'localhost', rpName:'Policy-Proof KYA Testnet',
-    deployerSecret:fee.secret(), defaultPolicies:[], storage:memory, externalSignerStorage:storage(),
+    deployerSecret:fee.secret(), defaultPolicies:[], storage:memory, externalSignerStorage:storage(), webAuthn,
     sessionExpiryMs:remaining, timeoutInSeconds:LOCAL_ENVELOPE_SECONDS, indexerUrl:false, horizonUrl:false });
 }
 function roleRule(p: PublicProposal, role: Role) {
@@ -127,6 +129,10 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
     insist(!closed && released() && context() && host.isConnected && go.parentElement === host && performance.now() < monoEnd);
     readProposal(canonical,Date.now());
   }
+  const owner = createSetupCeremonyGuard(listeners.signal,intent=>{
+    alive();
+    insist(busy && stage === intent.kind && document.hasFocus() && document.visibilityState === 'visible');
+  });
   function button(next: Stage, label: string) {
     alive(); stage = next; go.textContent = label; go.disabled = next === 'done';
   }
@@ -190,8 +196,9 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
     }
     if (stage === 'register') {
       requireNativeTime();
-      const pendingStore = new MemoryStorage(), k = makeKit(payer,p.expiresAtMs-Date.now(),pendingStore);
-      const result = await k.createWallet('Policy-Proof KYA Testnet','KYA-' + p.runId.slice(0,12) + '-' + role,createOptions);
+      const pendingStore = new MemoryStorage(), k = makeKit(payer,p.expiresAtMs-Date.now(),pendingStore,owner.webAuthn);
+      const result = await owner.run({kind:'register'},()=>
+        k.createWallet('Policy-Proof KYA Testnet','KYA-' + p.runId.slice(0,12) + '-' + role,createOptions));
       alive();
       insist(result.submitResult === undefined && result.fundResult === undefined && result.signedTransaction &&
         StrKey.isValidContract(result.contractId) && A?.account !== result.contractId && !k.isConnected);
@@ -232,7 +239,9 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
     insist(birthHash);
     if (stage === 'connect') {
       requireNativeTime();
-      const connected = await kit.connectWallet({credentialId:credential,contractId:account,fresh:true});
+      const connectedKit = kit, credentialId = credential, contractId = account;
+      const connected = await owner.run({kind:'connect',credential:credentialId},()=>
+        connectedKit.connectWallet({credentialId,contractId,fresh:true}));
       alive(); insist(connected?.contractId === account && connected.credentialId === credential && kit.contractId === account);
       button('prepare','Prepare the displayed scoped rule for ' + account + ' (simulation only)'); return;
     }
@@ -248,7 +257,8 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
       insist(prepared); requireNativeTime();
       const initial = ruleOperation(prepared.built,account);
       const expected = ownAuth(initial,account,false), original = initial.func.toXdr('base64');
-      const approved = await kit.signAdmin(prepared);
+      const existingKit = kit, draftRule = prepared;
+      const approved = await owner.run({kind:'authorize',credential},()=>existingKit.signAdmin(draftRule));
       alive();
       const signedOp = ruleOperation(approved.built,account), authorized = ownAuth(signedOp,account,true);
       insist(signedOp.func.toXdr('base64') === original && authorized.invocation === expected.invocation && authorized.nonce === expected.nonce);
