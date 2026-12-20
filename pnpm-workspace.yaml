@@ -1,0 +1,5 @@
+packages:
+  - packages/*
+  - apps/*
+overrides:
+  '@stellar/stellar-sdk': 17.4.0

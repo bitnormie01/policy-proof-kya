@@ -1,0 +1,29 @@
+{
+  "name": "policy-proof-kya",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:testnet": "vitest run --config vitest.testnet.config.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "merchant": "node --import tsx --env-file-if-exists=apps/merchant/.env apps/merchant/src/main.ts",
+    "facilitator": "node --import tsx --env-file-if-exists=apps/merchant/.env apps/merchant/src/facilitator-main.ts",
+    "demo": "node --import tsx apps/demo/src/main.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.8",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2"
+  }
+}
