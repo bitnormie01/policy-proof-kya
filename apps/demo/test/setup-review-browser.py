@@ -71,6 +71,7 @@ try:
             detail=checked.locator("pre").first.inner_text()
             assert all(x in detail for x in (a,b,c,digest,"50000000","60000000","17280"))
             assert checked.get_by_role("button",name="Native setup unavailable").is_disabled()
+            assert not page.get_by_role("button",name="Download public setup receipt").count()
             checked.get_by_role("button",name="Cancel").click()
             assert checked.get_by_role("button",name="Cancel").is_disabled()
             assert not checked.locator("pre").last.inner_text()

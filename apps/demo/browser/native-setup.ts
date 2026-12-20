@@ -5,7 +5,8 @@ import { ACCOUNT_WASM_HASH, ED25519_VERIFIER, WEBAUTHN_VERIFIER, SPENDING_LIMIT_
 import { DAILY_ABOVE_CEILING_STROOPS, DAILY_CEILING_STROOPS, LIMIT_PERIOD_LEDGERS, NETWORK, PAYMENT_STROOPS,
   RULE_ABOVE_CEILING, RULE_CAPPED, TESTNET_PASSPHRASE, TESTNET_RPC_URL, XLM_SAC } from '../src/config.js';
 import { proposalText, readProposal, setupReceiptText, type AccountReceipt, type PublicProposal } from '../src/packets.js';
-import { exportPublicReceipt, PREVIEW_ORIGIN, previewContext, reviewBytes } from './review.js';
+import { PREVIEW_ORIGIN, previewContext, reviewBytes } from './review.js';
+import { mountPublicSetupReceiptDownload } from './setup-receipt-download.js';
 import { sdkImportSummary } from './sdk-profile.js';
 
 // Nonshipping source. There is deliberately NO query, build variable, storage flag, or caller-supplied unlock.
@@ -177,10 +178,14 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
       return;
     }
     insist(stage === 'export' && A && B);
-    const text = await exportPublicReceipt(review,setupReceiptText({version:1,network:NETWORK,runId:p.runId,
-      proposalSha256:review.fingerprint,capped:A,aboveCeiling:B}),Date.now);
-    alive(); button('done','Finished producing public handoff; no cloud proof or payment yet');
-    fee = undefined; server = undefined; A = undefined; B = undefined; status.textContent = text;
+    const text = setupReceiptText({version:1,network:NETWORK,runId:p.runId,
+      proposalSha256:review.fingerprint,capped:A,aboveCeiling:B});
+    const exportArea = document.createElement('div');
+    host.append(exportArea);
+    alive(); button('done','Prepared public handoff; no cloud proof or payment yet');
+    fee = undefined; server = undefined; A = undefined; B = undefined;
+    await mountPublicSetupReceiptDownload(exportArea,review,text,listeners.signal);
+    alive(); status.textContent = 'Only the public setup receipt is available for download.';
   }
   button('check','Check your platform and Testnet network; prepare a new RAM-only local fee account');
   go.addEventListener('click',async event => {
