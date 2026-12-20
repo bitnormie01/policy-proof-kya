@@ -38,6 +38,9 @@ importers:
 
   apps/demo:
     dependencies:
+      '@ppkya/verifier':
+        specifier: workspace:*
+        version: link:../../packages/verifier
       '@stellar/stellar-sdk':
         specifier: 17.4.0
         version: 17.4.0
