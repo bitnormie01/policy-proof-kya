@@ -1,0 +1,10 @@
+{
+  "name": "@ppkya/verifier",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.4.0"
+  }
+}
