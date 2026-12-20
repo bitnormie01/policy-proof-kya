@@ -36,6 +36,12 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@22.20.8)(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(tsx@4.23.16))
 
+  apps/demo:
+    dependencies:
+      '@stellar/stellar-sdk':
+        specifier: 17.4.0
+        version: 17.4.0
+
   apps/merchant:
     dependencies:
       '@ppkya/verifier':

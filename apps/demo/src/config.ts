@@ -1,0 +1,15 @@
+export const NETWORK = 'stellar:testnet';
+export const TESTNET_RPC_URL = 'https://soroban-testnet.stellar.org';
+export const TESTNET_PASSPHRASE = 'Test SDF Network ; September 2015';
+export const XLM_SAC = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+export const PAYMENT_STROOPS = 1000000n;
+export const DAILY_CEILING_STROOPS = 50000000n;
+export const DAILY_ABOVE_CEILING_STROOPS = 60000000n;
+export const LIMIT_PERIOD_LEDGERS = 17280;
+export const FUND_STROOPS = 200000000n;
+export const RULE_CAPPED = 'agent-capped';
+export const RULE_ABOVE_CEILING = 'agent-above-ceiling';
+export const PAIR_WINDOW_MS = 30 * 60 * 1000;
+export const PACKET_MAX_BYTES = 4096;
+export const RETRY_ATTEMPTS = 3;
+export const RETRY_BASE_MS = 1000;
