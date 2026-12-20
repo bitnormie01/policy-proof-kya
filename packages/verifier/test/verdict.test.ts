@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import { Keypair } from '@stellar/stellar-sdk';
+import { dailyEquivalent, decide } from '../src/verdict';
+import {
+  ACCOUNT_WASM_HASH, ED25519_VERIFIER, SPENDING_LIMIT_POLICY, WEBAUTHN_VERIFIER, XLM_SAC,
+} from '../src/constants';
+import type { DecodedRule, ReadState, SpendingLimit, VerifyInput } from '../src/types';
+
+const ACCOUNT = 'CC4MVWB4GU2M7HALDMBSIUEY5NDH6POS7AM7FUKPCMYFISTHLM7WJKKR';
+const OTHER_VERIFIER = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+const agentKp = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 8));
+const AGENT = Uint8Array.from(agentKp.rawPublicKey());
+const AGENT_KEY = `ed25519:${Buffer.from(AGENT).toString('hex')}`;
+const PASSKEY = Uint8Array.from([0x04, ...new Array<number>(64).fill(6), 1, 2]);
+const CEILING = { ceilingStroops: 1000000000n };
+const DAY: SpendingLimit = { spendingLimitStroops: '50000000', periodLedgers: 17280 };
+const INPUT: VerifyInput = { account: ACCOUNT, agentKeys: [AGENT_KEY], ruleIds: [1] };
+
+const ownerRule: DecodedRule = {
+  id: 0, contextType: 'Default', target: null, name: 'owner',
+  signers: [{ kind: 'External', verifier: WEBAUTHN_VERIFIER, keyData: PASSKEY }], policies: [], validUntil: null,
+};
+const cappedRule: DecodedRule = {
+  id: 1, contextType: 'CallContract', target: XLM_SAC, name: 'agent-capped',
+  signers: [{ kind: 'External', verifier: ED25519_VERIFIER, keyData: AGENT }], policies: [SPENDING_LIMIT_POLICY], validUntil: null,
+};
+const unboundedRule: DecodedRule = {
+  id: 2, contextType: 'Default', target: null, name: 'agent-unbounded',
+  signers: [{ kind: 'External', verifier: ED25519_VERIFIER, keyData: AGENT }], policies: [], validUntil: null,
+};
+
+function state(rules: DecodedRule[], over: Partial<ReadState> = {}, limits: Array<[number, SpendingLimit | null]> = [[1, DAY]]): ReadState {
+  return {
+    account: ACCOUNT, ledger: 1000,
+    instance: { wasmHash: ACCOUNT_WASM_HASH, nextId: rules.length === 0 ? 0 : Math.max(...rules.map((r) => r.id)) + 1, count: rules.length, ledger: 1000 },
+    rules, complete: true, limits: new Map(limits), ...over,
+  };
+}
+
+describe('decide', () => {
+  it('passes a capped, human-backed agent and returns the evidence', () => {
+    const v = decide(state([ownerRule, cappedRule]), INPUT, CEILING);
+    expect(v.ok).toBe(true);
+    expect(v.evidence.rules[1]?.limit).toEqual(DAY);
+    expect(v.evidence.signedRuleIds).toEqual([1]);
+    expect(v.evidence.failedRuleId).toBeNull();
+  });
+  it('refuses a plain G-account payer as untrusted_account', () => {
+    const v = decide(state([], { instance: null }), { ...INPUT, account: agentKp.publicKey(), agentKeys: [] }, CEILING);
+    expect(v).toMatchObject({ ok: false, reason: 'untrusted_account', error: '403: untrusted account' });
+  });
+  it('refuses a forked wasm hash as untrusted_account', () => {
+    const s = state([ownerRule, cappedRule]);
+    const v = decide({ ...s, instance: { ...(s.instance as NonNullable<ReadState['instance']>), wasmHash: '00'.repeat(32) } }, INPUT, CEILING);
+    expect(v).toMatchObject({ ok: false, reason: 'untrusted_account' });
+  });
+  it('refuses a Count mismatch as rules_unreadable', () => {
+    const s = state([ownerRule, cappedRule]);
+    const v = decide({ ...s, instance: { ...(s.instance as NonNullable<ReadState['instance']>), count: 3 } }, INPUT, CEILING);
+    expect(v).toMatchObject({ ok: false, reason: 'rules_unreadable', error: '403: rules unreadable' });
+  });
+  it('refuses an incomplete read or NextId over 256 as rules_unreadable', () => {
+    expect(decide(state([ownerRule, cappedRule], { complete: false }), INPUT, CEILING)).toMatchObject({ reason: 'rules_unreadable' });
+    const s = state([ownerRule, cappedRule]);
+    const big = { ...s, instance: { ...(s.instance as NonNullable<ReadState['instance']>), nextId: 257 } };
+    expect(decide(big, INPUT, CEILING)).toMatchObject({ reason: 'rules_unreadable' });
+  });
+  it('refuses a policy rule whose limit could not be read as rules_unreadable', () => {
+    expect(decide(state([ownerRule, cappedRule], {}, [[1, null]]), INPUT, CEILING)).toMatchObject({ reason: 'rules_unreadable', evidence: { failedRuleId: 1 } });
+  });
+  it('catches a second unbounded rule for the same key after an id gap', () => {
+    const v = decide(state([ownerRule, cappedRule, { ...unboundedRule, id: 4 }], {}), INPUT, CEILING);
+    expect(v).toMatchObject({ ok: false, reason: 'unbounded_agent', error: '403: unbounded agent', evidence: { failedRuleId: 4 } });
+  });
+  it('passes when the unbounded rule has expired', () => {
+    const v = decide(state([ownerRule, cappedRule, { ...unboundedRule, validUntil: 999 }]), INPUT, CEILING);
+    expect(v.ok).toBe(true);
+    expect(v.evidence.rules[2]?.expired).toBe(true);
+  });
+  it('catches the agent key as Delegated(G…)', () => {
+    const delegated: DecodedRule = { ...unboundedRule, signers: [{ kind: 'Delegated', address: agentKp.publicKey() }] };
+    expect(decide(state([ownerRule, cappedRule, delegated]), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: 2 } });
+  });
+  it('catches the agent key behind an unpinned verifier', () => {
+    const other: DecodedRule = { ...unboundedRule, signers: [{ kind: 'External', verifier: OTHER_VERIFIER, keyData: AGENT }] };
+    expect(decide(state([ownerRule, cappedRule, other]), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: 2 } });
+  });
+  it('refuses a limit over the ceiling', () => {
+    const big: SpendingLimit = { spendingLimitStroops: '1000000001', periodLedgers: 17280 };
+    expect(decide(state([ownerRule, cappedRule], {}, [[1, big]]), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: 1 } });
+  });
+  it('refuses a short period whose daily equivalent is over the ceiling', () => {
+    const hourly: SpendingLimit = { spendingLimitStroops: '50000000', periodLedgers: 720 };
+    expect(decide(state([ownerRule, cappedRule], {}, [[1, hourly]]), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent' });
+  });
+  it('refuses a rule for a token other than XLM', () => {
+    const other: DecodedRule = { ...cappedRule, target: SPENDING_LIMIT_POLICY };
+    expect(decide(state([ownerRule, other]), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: 1 } });
+  });
+  it('refuses when no live rule holds the agent key', () => {
+    expect(decide(state([ownerRule], {}, []), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: null } });
+  });
+  it('refuses when no Default rule holds a passkey', () => {
+    expect(decide(state([{ ...ownerRule, signers: [] }, cappedRule]), INPUT, CEILING)).toMatchObject({ reason: 'no_human_owner', error: '403: no human owner' });
+  });
+  it('refuses when the only passkey rule also holds the agent key', () => {
+    const shared: DecodedRule = { ...ownerRule, signers: [...ownerRule.signers, { kind: 'External', verifier: ED25519_VERIFIER, keyData: AGENT }] };
+    expect(decide(state([shared, cappedRule]), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: 0 } });
+  });
+});
+
+describe('dailyEquivalent', () => {
+  it('multiplies the limit by the periods in a day, rounding up', () => {
+    expect(dailyEquivalent({ spendingLimitStroops: '10', periodLedgers: 17280 })).toBe(10n);
+    expect(dailyEquivalent({ spendingLimitStroops: '10', periodLedgers: 10000 })).toBe(20n);
+  });
+  it('returns null for a zero period or a non-positive limit', () => {
+    expect(dailyEquivalent({ spendingLimitStroops: '10', periodLedgers: 0 })).toBeNull();
+    expect(dailyEquivalent({ spendingLimitStroops: '0', periodLedgers: 17280 })).toBeNull();
+  });
+});
