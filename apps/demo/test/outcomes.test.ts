@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Address, StrKey, nativeToScVal, rpc, xdr } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 import { TESTNET_PASSPHRASE, XLM_SAC } from '../src/config.js';
 import { reconcilePaid, reconcileRefused, requireCheckedPair } from '../src/outcomes.js';
-import { committedTransfer, decodeSettlement } from '../src/settlement.js';
+import { committedSettlementTransfer, committedTransfer, decodeSettlement } from '../src/settlement.js';
 import { outcomeFixture } from './fixtures/outcome-facts.js';
 
 const policy = 'CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5';
@@ -86,6 +88,35 @@ describe('offline public outcome reconciliation', () => {
       [[event(XLM_SAC, [...topics.slice(0, 3), nativeToScVal('other', { type: 'string' })], n)]]]) {
       expect(() => committedTransfer(groups)).toThrow();
     }
+  });
+
+  it('binds the exact settlement event in v4 operation metadata to the recorded result', () => {
+    const { f } = outcomeFixture();
+    const base = JSON.parse(readFileSync(new URL('./fixtures/stellar-rpc-operation-commitment/get-transaction-v4.json',
+      import.meta.url),'utf8')) as { resultXdr:string; resultMetaXdr:string };
+    const sample = xdr.TransactionMeta.fromXdr(base.resultMetaXdr,'base64');
+    if (sample.type !== 'v4' || !sample.v4.sorobanMeta) throw new Error('Expected v4 format fixture');
+    const result = xdr.TransactionResult.fromXdr(base.resultXdr,'base64');
+    const meta = sample.v4, soroban = sample.v4.sorobanMeta;
+    const makeTransfer = (amount: bigint) => event(XLM_SAC,[xdr.ScVal.scvSymbol('transfer'),
+      new Address(f.event.from).toScVal(),new Address(f.event.to).toScVal()],nativeToScVal(amount,{type:'i128'}));
+    const committed = makeTransfer(f.event.amount);
+    const returnValue = xdr.ScVal.scvVoid();
+    const toMeta = (events:xdr.ContractEvent[]) => xdr.TransactionMeta.v4(new xdr.TransactionMetaV4({
+      ...meta, operations:[new xdr.OperationMetaV2({...meta.operations[0],events})],
+      sorobanMeta:new xdr.SorobanTransactionMetaV2({...soroban,returnValue}),
+    }));
+    const digest = createHash('sha256').update(new xdr.InvokeHostFunctionSuccessPreImage({
+      returnValue,events:[committed],
+    }).toXdr()).digest();
+    const op = xdr.OperationResult.opInner(xdr.OperationResultTr.invokeHostFunction(
+      xdr.InvokeHostFunctionResult.invokeHostFunctionSuccess(digest),
+    ));
+    const recorded = new xdr.TransactionResult({...result,result:xdr.TransactionResultResult.txSuccess([op])});
+    expect(committedSettlementTransfer(recorded,toMeta([committed]))).toEqual(f.event);
+    expect(() => committedSettlementTransfer(recorded,toMeta([makeTransfer(f.event.amount + 1n)]))).toThrow();
+    expect(() => committedSettlementTransfer(recorded,toMeta([]))).toThrow();
+    expect(() => committedSettlementTransfer(result,toMeta([committed]))).toThrow();
   });
 
   it('never upgrades a missing public transaction or network mismatch to confirmed success', () => {

@@ -1,5 +1,6 @@
 import { Address, StrKey, Transaction, rpc, scValToNative, type xdr } from '@stellar/stellar-sdk';
 import { TESTNET_PASSPHRASE, TESTNET_RPC_URL, XLM_SAC } from './config.js';
+import { checkOfflineOperationCommitment } from './setup-rpc-operation-commitment.js';
 
 // Deployed code IDs from the verified deployment pins. Drift is a hard stop.
 const POLICY = 'CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5';
@@ -58,6 +59,16 @@ export function committedTransfer(groups: xdr.ContractEvent[][]): TransferFacts 
   return event ?? fail();
 }
 
+// Use the operation's committed metadata, not the SDK's separately returned event lists.
+export function committedSettlementTransfer(result: xdr.TransactionResult, meta: xdr.TransactionMeta): TransferFacts {
+  try {
+    const commitment = checkOfflineOperationCommitment(result.toXdr('base64'), meta.toXdr('base64'));
+    if (meta.type !== 'v4' || commitment.returnType !== 'scvVoid' ||
+        meta.v4.operations.length !== 1 || commitment.operationEventCount !== meta.v4.operations[0].events.length) return fail();
+    return committedTransfer([meta.v4.operations[0].events]);
+  } catch { return fail(); }
+}
+
 // The public method's response.txHash is populated from the query in SDK 17.4.0.
 // Recompute the envelope hash independently; never treat echoed txHash as evidence.
 export function decodeSettlement(passphrase: string, requested: string, r: rpc.Api.GetTransactionResponse): SettlementFacts {
@@ -84,7 +95,7 @@ export function decodeSettlement(passphrase: string, requested: string, r: rpc.A
         root.function.type !== 'sorobanAuthorizedFunctionTypeContractFn' ||
         root.function.contractFn.toXdr('hex') !== call.toXdr('hex')) return fail();
     const signer = signerFacts(cred.signature);
-    const event = committedTransfer(r.events.contractEventsXdr);
+    const event = committedSettlementTransfer(r.resultXdr, r.resultMetaXdr);
     return Object.freeze({ passphrase, hash: requested, ledger: r.ledger, latestLedger: r.latestLedger,
       closeTimeSec: r.createdAt, feeSource: tx.source, feeBid: BigInt(tx.fee), feeCharged: r.resultXdr.feeCharged,
       agent: signer.agent, ruleId: signer.ruleId, invocation, event });
