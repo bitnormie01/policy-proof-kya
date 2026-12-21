@@ -11,6 +11,7 @@ import { sdkImportSummary } from './sdk-profile.js';
 import { captureSetupEnvelope, checkSetupBirth, checkSetupEnvelope, setupEnvelopeDigest, SETUP_TX_FEE_CAP_STROOPS } from './setup-envelope.js';
 import { createBoundedSetupRpc, SETUP_FRIENDBOT_URL } from './setup-transport.js';
 import { createSetupCeremonyGuard } from './setup-ceremony.js';
+import { createFeeAddressHandoff } from './fee-address-handoff.js';
 
 // Nonshipping source. There is deliberately NO query, build variable, storage flag, or caller-supplied unlock.
 function released(): boolean { return false; }
@@ -108,6 +109,10 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
   let prepared: Awaited<ReturnType<typeof prepare>> | undefined, envelope: Held | undefined;
   let account: string | undefined, birthHash: string | undefined, A: AccountReceipt | undefined, B: AccountReceipt | undefined;
   let role: Role = 'capped';
+  const feeHandoff = createFeeAddressHandoff(confirmed => {
+    if (!closed && !busy && stage === 'fund') go.disabled = !confirmed;
+  },listeners.signal);
+  host.insertBefore(feeHandoff.panel,go);
   function clearRole() {
     kit = undefined; memory = undefined; credential = undefined; prepared = undefined;
     envelope = undefined; account = undefined; birthHash = undefined;
@@ -152,7 +157,7 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
     insist(busy && stage === intent.kind && document.hasFocus() && document.visibilityState === 'visible');
   });
   function button(next: Stage, label: string) {
-    alive(); stage = next; go.textContent = label; go.disabled = next === 'done';
+    alive(); stage = next; go.textContent = label; go.disabled = next === 'done' || next === 'fund';
   }
   function note(hash: string) {
     // A public candidate, not a verified result; do not automatically replay a failure.
@@ -205,11 +210,15 @@ export async function mountNativeSetup(host: HTMLElement, bytes: Uint8Array, sep
       insist((await owned.server.getNetwork()).passphrase === TESTNET_PASSPHRASE);
       alive(); fee = Keypair.random();
       insist(![p.payTo,p.cappedAgent,p.aboveCeilingAgent].includes(fee.publicKey()));
-      button('fund','Request Testnet Friendbot funds only for this new fee account: ' + fee.publicKey()); return;
+      feeHandoff.show(fee.publicKey());
+      status.textContent = 'Copy and share the public fee address before requesting any Testnet funds.';
+      button('fund','Request Testnet Friendbot funds for the fee address above'); return;
     }
     insist(read && fee);
     const s = read.server, payer = fee, payerAddress = payer.publicKey();
     if (stage === 'fund') {
+      insist(feeHandoff.approvedFor(payerAddress));
+      feeHandoff.seal();
       const write = createBoundedSetupRpc(p.expiresAtMs,listeners.signal,{kind:'friendbot',feeAddress:payerAddress});
       try {
         const funded = await write.server.requestAirdrop(payerAddress,SETUP_FRIENDBOT_URL);
