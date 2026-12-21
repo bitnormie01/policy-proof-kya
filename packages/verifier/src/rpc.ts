@@ -5,7 +5,7 @@ import { READ_SOURCE_ACCOUNT } from './constants';
 import { VerifierUnavailableError } from './errors';
 import type { InstanceRead } from './types';
 
-export type SimResult = { ok: true; retval: unknown } | { ok: false; error: string };
+export type SimResult = ({ ok: true; retval: unknown } | { ok: false; error: string }) & { latestLedger?: number };
 
 export interface RpcLike {
   latestLedger(): Promise<number>;
@@ -69,9 +69,9 @@ export function createRpc(rpcUrl: string, timeoutMs: number): RpcLike {
         .setTimeout(30)
         .build();
       const sim = await withTimeout(server.simulateTransaction(tx), timeoutMs, `simulate ${method}`);
-      if (rpc.Api.isSimulationError(sim)) return { ok: false, error: sim.error };
-      if (!sim.result) return { ok: false, error: `${method} returned no result` };
-      return { ok: true, retval: scValToNative(sim.result.retval) };
+      if (rpc.Api.isSimulationError(sim)) return { ok: false, error: sim.error, latestLedger: sim.latestLedger };
+      if (!sim.result) return { ok: false, error: `${method} returned no result`, latestLedger: sim.latestLedger };
+      return { ok: true, retval: scValToNative(sim.result.retval), latestLedger: sim.latestLedger };
     },
   };
 }
