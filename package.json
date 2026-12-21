@@ -10,7 +10,7 @@
   "scripts": {
     "test": "vitest run",
     "test:testnet": "vitest run --config vitest.testnet.config.ts",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/demo/browser/tsconfig.json",
     "lint": "eslint .",
     "merchant": "node --import tsx --env-file-if-exists=apps/merchant/.env apps/merchant/src/main.ts",
     "facilitator": "node --import tsx --env-file-if-exists=apps/merchant/.env apps/merchant/src/facilitator-main.ts",
