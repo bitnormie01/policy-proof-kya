@@ -1,40 +1,109 @@
 # Policy-Proof KYA
 
-Policy-Proof KYA is a merchant-side policy gate for Stellar Testnet x402 payments. A paid API operator can require a paying smart account to have an explicit agent spending cap within the operator's ceiling and a separate passkey administrator before x402 checks and settles the payment.
+**A merchant that reads a payer's on-chain spending rules before it takes an AI agent's money.**
 
-The gate reads account policy at a ledger snapshot. It does not verify a person's identity, require a human to approve each purchase, or guarantee that policy stays unchanged after the read.
+AI agents now pay for APIs with [x402](https://x402.org), often from a smart account that a person funded. The seller sees a valid payment. It cannot tell whether the agent behind it is held to a limit that person set, or holds the only key to the account and can spend all of it.
 
-## Current status
+Policy-Proof KYA ("know your agent") is Express middleware for that seller, in front of x402 on Stellar. Before the payment is verified or settled, it reads the paying OpenZeppelin smart account's context rules from the chain and serves the agent only if:
 
-The verifier, merchant gate, and setup safeguards are available to inspect and exercise with offline tests. The live demo is not available: `pnpm demo` exits before attempting payment. This repository does not currently supply verified Testnet setup or settlement evidence or a demo video. Fixtures and locked previews are not live results.
+- the account runs the pinned OpenZeppelin smart-account code, and every one of its rules can be read;
+- every live rule the agent can use is scoped to XLM transfers and carries the spending-limit policy;
+- the daily caps of those rules **add up** to no more than the merchant's ceiling;
+- a separate Default rule holds a passkey that the agent does not share.
 
-## How to run the offline checks
+Otherwise it answers `403` with the reason and the rules it read, and no money moves.
 
-Use Node.js 22.23.4 or later and pnpm 10.28.0. From the repository root:
+**Who it is for:** API sellers and platforms that carry risk for what a buyer's agent does, such as post-paid or credit billing, refundable purchases, or a marketplace that answers for the agents on it. It is a risk check, not identity verification.
+
+## How to run
+
+You need Node.js 22.12 or later, a desktop browser, and something that can hold a passkey: Windows Hello, Touch ID, a phone, or a security key. There is nothing to configure: no `.env`, no wallet, no funds.
 
 ```sh
+corepack enable
 pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm lint
-pnpm exec vitest run --pool=threads --maxWorkers=1
+pnpm demo
 ```
 
-No wallet, credential, environment variable or funding is needed for these checks. Package installation fetches dependencies; the checks do not submit Testnet transactions. The separate read-only Testnet tests are not part of this offline command.
+(Without corepack, use `npx pnpm@10.28.0` in place of `pnpm`.)
 
-| Component | What to look at |
+A page opens on `http://localhost:4020`. You play the account owner and do two things:
+
+1. **Create passkey.** It becomes the administrator of a new Testnet smart account.
+2. **Approve the agent's cap.** Your passkey signs the on-chain rule "this agent key may move at most 5 XLM a day".
+
+The rest runs by itself, against Stellar Testnet, in a few minutes:
+
+| Step | Expected result |
 | --- | --- |
-| [Verifier](packages/verifier) | Reads on-chain policy through Stellar RPC; checks the pinned smart-account implementation, active rules that name the signing agent, and the separate administrator condition. Rejects when required rule state is incomplete. |
-| [Merchant](apps/merchant) | Applies that policy gate before x402 payment middleware on `GET /paid`. A missing payment can receive an x402 challenge; a signed payment that fails the policy gate does not reach settlement. |
-| [Demo and setup safeguards](apps/demo) | Public proposal and receipt formats, locked setup preview, and offline checks. Not an unattended live setup or payment path. |
+| The capped agent buys a 0.1 XLM report | `200`, and the payment settles on Testnet |
+| An agent that holds its account's only key tries to buy | The x402 facilitator accepts the payment as valid; the merchant answers `403 unbounded_agent` |
+| It retries with the older `X-PAYMENT` header | `403`, nothing moves |
+| The capped agent buys from a merchant whose ceiling is 1 XLM | `403`: same account, stricter seller |
+| The capped agent tries to move 6 XLM directly | The chain itself rejects it: contract error 3221, spending limit exceeded |
 
-The merchant and facilitator scripts have a separate Testnet configuration documented in [the environment template](apps/merchant/.env.example). The merchant needs a Testnet public payee address; the local facilitator needs its own dedicated Testnet signer. Keep credentials local, never in the repository. Starting those services alone is not a complete live demo.
+Receipts (contract IDs, transaction hashes, public keys) are written to `demo-output/`. The command exits non-zero if any step does not behave as above.
 
-The local facilitator is pinned to x402 Stellar 2.34.0. Its [compatibility helper](apps/merchant/src/policy-event.ts) handles the expected diagnostic from the pinned spending-limit policy during simulation. The remaining payment checks are delegated to the pinned facilitator validator. This is Testnet-only and not presented as production-ready.
+`DEMO_PORT` changes the port; `NO_OPEN=1` stops the browser opening by itself. No passkey hardware to hand? Chrome DevTools has a virtual authenticator (More tools → WebAuthn), and the chain accepts it, which is one of the limits below.
 
-## Planned Testnet comparison
+### Check a recorded run without a passkey
 
-At a merchant ceiling of 5 XLM per configured 17,280-ledger window, the intended comparison is an agent capped at 5 XLM and another capped at 6 XLM. Both accounts have caps. The latter is above the merchant ceiling, not uncapped, even though the current generic policy-rejection text is `403: unbounded agent`. The reference request is 0.1 Testnet XLM. These are the intended settings, not observed payment results.
+```sh
+pnpm verify:evidence demo-output/<your-run>.json
+```
+
+It re-reads every transaction from Horizon, confirms the 0.1 XLM moved from the capped account to the merchant, and runs the verifier against both accounts on chain.
+
+### Offline checks
+
+```sh
+pnpm typecheck
+pnpm lint
+pnpm test
+```
+
+## On-chain references (Testnet)
+
+No recorded run is committed yet.
+
+The demo deploys fresh account contracts each run. It builds on contracts that are already on Testnet and that this project did not write or deploy:
+
+| What | ID |
+| --- | --- |
+| Smart-account WASM, OpenZeppelin `stellar-accounts` v0.8.0 (hash) | `c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1` |
+| Spending-limit policy | `CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5` |
+| WebAuthn (passkey) verifier | `CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F` |
+| Ed25519 verifier (agent keys) | `CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4` |
+| XLM Stellar Asset Contract | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
+
+## How it works
+
+```
+agent ──X-PAYMENT / PAYMENT-SIGNATURE──▶ gate ──▶ x402 middleware ──▶ facilitator ──▶ Testnet
+                                          │
+                                          └── reads account code, every context rule, each spending limit (Stellar RPC)
+```
+
+The gate decodes the payer, the signing keys and the chosen rule ids from the signed transaction. The verifier then reads the account's state itself; nothing the agent says about its limits is trusted. The rules the payment signed with must be among the rules that passed the check. The gate reads the same headers, in the same order, as the x402 middleware behind it, so a payment cannot reach settlement unchecked.
+
+| Path | What is there |
+| --- | --- |
+| [`packages/verifier`](packages/verifier) | On-chain reads and the verdict. Reusable without Express. |
+| [`apps/merchant`](apps/merchant) | The gate, the x402 resource server, and a local facilitator. `pnpm merchant` and `pnpm facilitator` run them on their own; see [`.env.example`](apps/merchant/.env.example). |
+| [`apps/demo`](apps/demo) | `pnpm demo`: throwaway accounts, the passkey page, the agent's signing, and the five checks. |
+
+## What is mocked, limited or unfinished
+
+- **The agent is a script with a key**, not a language model, and the thing it buys is a placeholder JSON report. Merchant, facilitator, agent and owner page all run in one process on your machine. The chain calls are real; nothing about them is simulated or stubbed.
+- **A passkey is not proof of a human.** The chain verifies a WebAuthn signature with the user-verified flag. It cannot tell a hardware key from a software one, and nothing here identifies anyone.
+- **The verdict is a snapshot.** The owner can change the rules right after the check. The merchant reads again on every payment, over a few ledgers.
+- **Only one account build is accepted.** Any other WASM hash, including newer or forked OpenZeppelin accounts, is refused as untrusted.
+- **Only XLM** and the pinned spending-limit policy count as a cap. Daily means a window of 17,280 ledgers.
+- **The check covers one account.** It says nothing about other accounts the same agent may control.
+- **Fees are high for small payments.** On Testnet, state rent made an account's first payment cost about 53 XLM in network fees and the next about 5 XLM (measured 2026-12-22). The demo's facilitator raises its fee ceiling to cover this with Friendbot XLM. At these prices a 0.1 XLM payment from a smart account is not economical; mainnet costs were not measured.
+- **The facilitator is run locally with a small patch.** x402's Stellar facilitator (2.34.0) rejects any event other than the transfer in its simulation, and the spending-limit policy emits one. [`policy-event.ts`](apps/merchant/src/policy-event.ts) removes exactly that policy's event before the upstream validator runs, so a hosted facilitator would need the same allowance.
+- **Testnet only and unaudited.** Testnet is reset from time to time, which removes recorded runs.
 
 ## License
 
-Project code is [MIT-licensed](LICENSE). Preserve the applicable third-party notices when redistributing bundled materials. The historical [Stellar documentation fixture](apps/demo/test/fixtures/stellar-rpc-operation-commitment/NOTICE.md) has separate Apache-2.0 notices and is not evidence for this project.
+[MIT](LICENSE).
