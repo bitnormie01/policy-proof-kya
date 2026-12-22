@@ -2,6 +2,10 @@
 
 **A merchant that reads a payer's on-chain spending rules before it takes an AI agent's money.**
 
+[![Watch the demo video, 1 min 43 s](docs/demo/thumbnail.png)](docs/demo/policy-proof-kya-demo.mp4)
+
+[Demo video](docs/demo/policy-proof-kya-demo.mp4) (1:43, AI voiceover). Its live-run footage was recorded with Chromium's virtual authenticator, as a banner on those frames says. The run under [On-chain references](#on-chain-references-testnet) was approved with a real passkey.
+
 AI agents now pay for APIs with [x402](https://x402.org), often from a smart account that a person funded. The seller sees a valid payment. It cannot tell whether the agent behind it is held to a limit that person set, or holds the only key to the account and can spend all of it.
 
 Policy-Proof KYA ("know your agent") is Express middleware for that seller, in front of x402 on Stellar. Before the payment is verified or settled, it reads the paying OpenZeppelin smart account's context rules from the chain and serves the agent only if:
