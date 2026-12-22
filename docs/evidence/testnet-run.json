@@ -1,0 +1,49 @@
+{
+  "network": "stellar:testnet",
+  "ranAt": "2026-12-22T12:42:58.307Z",
+  "contracts": {
+    "cappedAccount": "CD5GFIYGUZLDEQGEWH2XG6WEJVQB3SVV2YRSCMQBRLM6WFBBCMJWTOKN",
+    "uncappedAccount": "CABLRKGKKXGVHEHY5SAGCXENW3HJ4Z7UYE5HXBT4VTX3FKQ73O7ELJ2Q"
+  },
+  "merchant": "GBLFDUWC7MCYLZ6RFMB5P3XC4IVSVLVKBIHQLZDC5OY7DPGDTFO6PSGC",
+  "agents": {
+    "capped": {
+      "publicKey": "GAZMWSO7UUL473U27G6C3A6DPIZV22ALYBWFB7MNKY5PJY22CBUZGQJQ",
+      "ruleId": 1
+    },
+    "uncapped": {
+      "publicKey": "GA56MSQCSUAQQ4CCNLQLZGYNGI3ZHEPJ3MHRFUX5VS6WIDLP5I2R7SGO",
+      "ruleId": 0
+    }
+  },
+  "transactions": {
+    "deploy_cappedAccount": "41e6286f6a82d63b3560f1c3e1b94cf87b7310a3987080fc689c1506a2203d77",
+    "fund_cappedAccount": "9d10da2435f7d05efaf4a1cceafe3a17988122c8c4e0797f55b2627bb57cc4be",
+    "deploy_uncappedAccount": "55141aa2ae156918d28e6b08234cca18e5a8502e15ed7f4b8e031f875dd0a9e7",
+    "fund_uncappedAccount": "04e149dbb778709f97acbe77e1b6f8b0f69eb5208a6b5d38c84d973a9101fc0d",
+    "approveCap": "baae50ff2b88705bba444d535578c2ff987c10a1eef991d5676e6e65ed23aea1",
+    "settlement": "dcf674e7bf66ac40da2a1e31750e9aa3874e1494bae46cfd65848970661f0af9"
+  },
+  "checks": [
+    {
+      "ok": true,
+      "text": "Capped agent: HTTP 200, merchant received 1000000 stroops, transaction SUCCESS"
+    },
+    {
+      "ok": true,
+      "text": "Uncapped agent: the facilitator calls its payment valid=true, the merchant answers 403 unbounded_agent"
+    },
+    {
+      "ok": true,
+      "text": "Uncapped agent retries with X-PAYMENT: 403 unbounded_agent, nothing moved"
+    },
+    {
+      "ok": true,
+      "text": "Capped agent at a merchant with a 1 XLM ceiling: 403 unbounded_agent"
+    },
+    {
+      "ok": true,
+      "text": "Capped agent tries to move 6 XLM past its cap: the chain rejects it with Error(Contract, #3221)"
+    }
+  ]
+}

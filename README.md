@@ -49,7 +49,8 @@ Receipts (contract IDs, transaction hashes, public keys) are written to `demo-ou
 ### Check a recorded run without a passkey
 
 ```sh
-pnpm verify:evidence demo-output/<your-run>.json
+pnpm verify:evidence                              # the committed run below
+pnpm verify:evidence demo-output/<your-run>.json  # or one of yours
 ```
 
 It re-reads every transaction from Horizon, confirms the 0.1 XLM moved from the capped account to the merchant, and runs the verifier against both accounts on chain.
@@ -64,9 +65,22 @@ pnpm test
 
 ## On-chain references (Testnet)
 
-No recorded run is committed yet.
+A full `pnpm demo` run from 2026-12-22, approved with a real passkey (synced, with user verification). All five checks passed; the run file is [`docs/evidence/testnet-run.json`](docs/evidence/testnet-run.json), and `pnpm verify:evidence` re-checks it.
 
-The demo deploys fresh account contracts each run. It builds on contracts that are already on Testnet and that this project did not write or deploy:
+| What | Contract ID or transaction hash |
+| --- | --- |
+| Capped smart account (passkey administrator) | [`CD5GFIYGUZLDEQGEWH2XG6WEJVQB3SVV2YRSCMQBRLM6WFBBCMJWTOKN`](https://stellar.expert/explorer/testnet/contract/CD5GFIYGUZLDEQGEWH2XG6WEJVQB3SVV2YRSCMQBRLM6WFBBCMJWTOKN) |
+| Uncapped smart account (agent holds the only key) | [`CABLRKGKKXGVHEHY5SAGCXENW3HJ4Z7UYE5HXBT4VTX3FKQ73O7ELJ2Q`](https://stellar.expert/explorer/testnet/contract/CABLRKGKKXGVHEHY5SAGCXENW3HJ4Z7UYE5HXBT4VTX3FKQ73O7ELJ2Q) |
+| Passkey approves the agent's 5 XLM daily cap | [`baae50ff2b88705bba444d535578c2ff987c10a1eef991d5676e6e65ed23aea1`](https://stellar.expert/explorer/testnet/tx/baae50ff2b88705bba444d535578c2ff987c10a1eef991d5676e6e65ed23aea1) |
+| Capped agent's x402 settlement, 0.1 XLM | [`dcf674e7bf66ac40da2a1e31750e9aa3874e1494bae46cfd65848970661f0af9`](https://stellar.expert/explorer/testnet/tx/dcf674e7bf66ac40da2a1e31750e9aa3874e1494bae46cfd65848970661f0af9) |
+| Deploy the capped account | [`41e6286f6a82d63b3560f1c3e1b94cf87b7310a3987080fc689c1506a2203d77`](https://stellar.expert/explorer/testnet/tx/41e6286f6a82d63b3560f1c3e1b94cf87b7310a3987080fc689c1506a2203d77) |
+| Deploy the uncapped account | [`55141aa2ae156918d28e6b08234cca18e5a8502e15ed7f4b8e031f875dd0a9e7`](https://stellar.expert/explorer/testnet/tx/55141aa2ae156918d28e6b08234cca18e5a8502e15ed7f4b8e031f875dd0a9e7) |
+
+The refused requests have no transaction, because a refusal happens before anything is submitted.
+
+### Contracts it builds on
+
+The demo deploys fresh account contracts each run, from code and policies that are already on Testnet. This project did not write or deploy them:
 
 | What | ID |
 | --- | --- |
