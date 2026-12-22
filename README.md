@@ -2,6 +2,8 @@
 
 **A shop that sells to AI agents on credit reads the buyer's on-chain spending rules first.**
 
+**Check any account in your browser (Testnet, read only):** https://bitnormie01.github.io/policy-proof-kya/
+
 [![Watch the 2-minute demo](docs/demo/thumbnail.png)](docs/demo/policy-proof-kya-demo.mp4)
 
 [Demo video](docs/demo/policy-proof-kya-demo.mp4) (2:01, AI voiceover): the real pages and real Testnet transactions, with Chromium's virtual authenticator standing in for a passkey, and a Claude Haiku agent calling the agent's tools.
