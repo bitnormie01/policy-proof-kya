@@ -1,4 +1,5 @@
 // The demo's Testnet world: throwaway funded keys, a test asset, and the three services on localhost.
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -56,14 +57,16 @@ export async function createWorld(servers: Server[], ports: { owner: number; sel
   const quiet = (line: string): void => {
     if (process.env.DEBUG) console.log(`    [server] ${line}`);
   };
+  const facilitatorToken = randomBytes(32).toString('hex');
   const facilitatorUrl = await listen(createFacilitator({
-    port: 0, secretKey: facilitatorKey.secret(), rpcUrl: DEFAULT_RPC_URL, maxTransactionFeeStroops: MAX_FEE_STROOPS,
+    port: 0, secretKey: facilitatorKey.secret(), authToken: facilitatorToken, rpcUrl: DEFAULT_RPC_URL, maxTransactionFeeStroops: MAX_FEE_STROOPS,
   }, quiet), 0, servers);
 
   const shop = createShop({
     port: ports.seller,
     payTo: merchant.publicKey(),
     facilitatorUrl,
+    facilitatorToken,
     rpcUrl: undefined,
     ceilingStroops: CEILING,
     asset: contractId,

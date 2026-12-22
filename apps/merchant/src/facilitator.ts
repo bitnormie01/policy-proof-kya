@@ -1,4 +1,5 @@
-import express, { type Express, type Request, type Response } from 'express';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import express, { type Express, type Request, type RequestHandler, type Response } from 'express';
 import { x402Facilitator } from '@x402/core/facilitator';
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import { createEd25519Signer } from '@x402/stellar';
@@ -26,6 +27,19 @@ function readPaymentBody(body: unknown): PaymentBody | null {
   };
 }
 
+/** Compared as digests, so that the time taken says nothing about the token. */
+function bearer(token: string): RequestHandler {
+  const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
+  const expected = digest(`Bearer ${token}`);
+  return (req, res, next) => {
+    if (!timingSafeEqual(digest(req.get('authorization') ?? ''), expected)) {
+      res.status(401).json({ error: 'missing or wrong facilitator token' });
+      return;
+    }
+    next();
+  };
+}
+
 export function createFacilitator(
   config: FacilitatorConfig,
   log: (line: string) => void = console.log,
@@ -39,6 +53,7 @@ export function createFacilitator(
   const facilitator = new x402Facilitator().register(NETWORK, scheme);
 
   const app = express();
+  app.use(['/verify', '/settle'], bearer(config.authToken));
   app.use(express.json());
 
   app.post('/verify', async (req: Request, res: Response) => {

@@ -3,7 +3,7 @@ import { StrKey } from '@stellar/stellar-sdk';
 export const PRICE_STROOPS = '1000000';
 export const DEFAULT_PORT = 4021;
 export const DEFAULT_FACILITATOR_PORT = 4022;
-export const DEFAULT_FACILITATOR_URL = 'http://localhost:4022';
+export const DEFAULT_FACILITATOR_URL = 'http://127.0.0.1:4022';
 export const DEFAULT_MAX_TRANSACTION_FEE_STROOPS = 2000000;
 export const DEFAULT_TAB_LIMIT_STROOPS = 10000000n;
 /** About 150 ledgers. The facilitator refuses authorisations that live longer than the price terms say. */
@@ -15,6 +15,8 @@ export interface MerchantConfig {
   port: number;
   payTo: string;
   facilitatorUrl: string;
+  /** Shared with the facilitator, which pays fees only for callers that show it. */
+  facilitatorToken?: string;
   rpcUrl: string | undefined;
   ceilingStroops: bigint | undefined;
   /** Token contract the merchant is paid in, and that the caps must be on. XLM when unset. */
@@ -33,6 +35,8 @@ export interface MerchantConfig {
 export interface FacilitatorConfig {
   port: number;
   secretKey: string;
+  /** Required on /verify and /settle: whoever can call them spends the fee payer's money. */
+  authToken: string;
   rpcUrl: string | undefined;
   maxTransactionFeeStroops: number;
 }
@@ -83,6 +87,7 @@ export function loadConfig(env: Env = process.env): MerchantConfig {
     port: readPort(env, 'PORT', DEFAULT_PORT),
     payTo,
     facilitatorUrl: readOptional(env, 'X402_FACILITATOR_URL') ?? DEFAULT_FACILITATOR_URL,
+    ...(blank(env.FACILITATOR_AUTH_TOKEN) ? {} : { facilitatorToken: env.FACILITATOR_AUTH_TOKEN as string }),
     rpcUrl: readOptional(env, 'STELLAR_RPC_URL'),
     ceilingStroops: readStroops(env, 'MAX_DAILY_LIMIT_STROOPS'),
   };
@@ -92,6 +97,10 @@ export function loadFacilitatorConfig(env: Env = process.env): FacilitatorConfig
   const secretKey = env.FACILITATOR_SECRET_KEY;
   if (secretKey === undefined || !StrKey.isValidEd25519SecretSeed(secretKey)) {
     throw new Error('FACILITATOR_SECRET_KEY must be a Stellar secret seed');
+  }
+  const authToken = env.FACILITATOR_AUTH_TOKEN;
+  if (authToken === undefined || authToken.trim().length < 16) {
+    throw new Error('FACILITATOR_AUTH_TOKEN must be at least 16 characters; give the seller the same value');
   }
   const feeRaw = env.MAX_TRANSACTION_FEE_STROOPS;
   let maxTransactionFeeStroops = DEFAULT_MAX_TRANSACTION_FEE_STROOPS;
@@ -105,6 +114,7 @@ export function loadFacilitatorConfig(env: Env = process.env): FacilitatorConfig
   return {
     port: readPort(env, 'FACILITATOR_PORT', DEFAULT_FACILITATOR_PORT),
     secretKey,
+    authToken,
     rpcUrl: readOptional(env, 'STELLAR_RPC_URL'),
     maxTransactionFeeStroops,
   };

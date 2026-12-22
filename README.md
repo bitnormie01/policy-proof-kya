@@ -15,7 +15,7 @@ Policy-Proof KYA ("know your agent") is that check, as a TypeScript library and 
 - the account runs the pinned OpenZeppelin smart-account code, and every one of its rules can be read;
 - **every live rule, whoever holds its keys,** is either passkey-only or a transfer of the payment asset capped by the OpenZeppelin spending-limit policy;
 - the daily caps of all those rules **add up** to no more than the shop's ceiling;
-- one Default rule with no expiry holds a passkey the agent does not share;
+- one Default rule with no expiry and no policy is held by passkeys alone, none of which signed this payment (the shop cannot tell who else holds a passkey’s secret);
 - since it was created, the account has not been upgraded, and it has no allowance of the payment asset outstanding;
 - and, on a tab, the balance covers what is owed even if every cap is spent in full that day.
 
@@ -127,7 +127,7 @@ agent ──signed x402 authorisation──▶ shop ──▶ check ──▶ x4
                                                    (Stellar RPC and Horizon; nothing the agent says is trusted)
 ```
 
-**Tabs.** Each request carries a standard x402 authorisation for the *running total*. All authorisations of one tab use the same Soroban authorisation nonce, so the chain can honour only one of them: the shop keeps the latest and submits it once. No contract of ours is involved. `/paid` is ordinary pay-per-request x402 behind the same check.
+**Tabs.** Each request carries a standard x402 authorisation for the *running total*. All authorisations of one tab use the same Soroban authorisation nonce, so the chain can honour only one of them: the shop keeps the latest and submits it once: when the tab is full, when asked, or when it can no longer wait behind the tabs that expire before it. No contract of ours is involved. `/paid` is ordinary pay-per-request x402 behind the same check.
 
 **The authorisation itself.** It is accepted only if nothing in it can make it fail later for a reason the shop cannot see: one authorisation entry, keys checked by the OpenZeppelin ed25519 or WebAuthn verifier (no delegated or custom signers), no transaction preconditions, and a signing rule that does not expire before the authorisation does.
 
@@ -136,7 +136,7 @@ agent ──signed x402 authorisation──▶ shop ──▶ check ──▶ x4
 | Path | What is there |
 | --- | --- |
 | [`packages/verifier`](packages/verifier) | The check: on-chain reads, history, verdict. No web framework. |
-| [`apps/merchant`](apps/merchant) | Gate, tab book, seller console, local facilitator. `pnpm merchant` and `pnpm facilitator` run them alone; see [`.env.example`](apps/merchant/.env.example). |
+| [`apps/merchant`](apps/merchant) | Gate, tab book, seller console, local facilitator. `pnpm merchant` and `pnpm facilitator` run them alone (both need the same `FACILITATOR_AUTH_TOKEN`); see [`.env.example`](apps/merchant/.env.example). |
 | [`apps/owner`](apps/owner) | Owner console: the passkey signs every change in the browser. |
 | [`apps/agent`](apps/agent) | The agent's wallet and its MCP server. |
 | [`apps/checker`](apps/checker) | The static account checker. |
@@ -146,14 +146,17 @@ agent ──signed x402 authorisation──▶ shop ──▶ check ──▶ x4
 
 What the check does **not** give a seller:
 
-- **Payment is not guaranteed.** The owner can revoke, raise the cap or empty the account after the check, and the passkey holder always can. An agent can also use up its cap paying someone else before the shop collects. The seller's loss is at most the tab limit per buyer, which is why tabs are small.
-- **A buyer can cancel part of a tab.** All authorisations of a tab share a nonce, so a buyer who submits an earlier, smaller one pays that amount and voids the latest. The loss is again at most one tab.
+- **Payment is not guaranteed.** The owner can revoke, raise the cap or empty the account after the check, and the passkey holder always can. An agent can also use up its cap paying someone else before the shop collects. The seller's loss is at most the tab limit per account, which is why tabs are small. Accounts are cheap, so someone with many of them can cost the seller that much on each.
+- **A buyer can cancel a tab.** All authorisations of a tab share a nonce, and the chain honours a nonce once. Any other authorisation with that nonce, submitted first, voids the tab, whoever it pays: the shop need not be paid anything. The loss is again at most the tab limit for that account.
+- **A shop can carry only so many tabs.** Settlements go one at a time from one fee-paying account, and the shop takes on an item only if it could still settle every open tab before it expires: about 40 tabs at once with the 15-minute authorisations here. Someone with that many funded accounts can fill it, and other buyers get a `503`. Three ledgers are allowed for each settlement; a slower network can still leave a tab uncollected.
 - **A passkey is not proof of a person.** The chain verifies a WebAuthn signature. An agent that holds a software "passkey" owns its account outright and still passes.
 - **One account is checked**, not everything an agent controls, and each shop sees only its own tabs.
 - **Balances are read, not reserved.** Several shops can each lend against the same balance.
 - **"A day" is a window of 17,280 ledgers**, about 24 hours.
 
 `/api/collect` and `/api/enroll` are open: anyone who can reach the shop can make it collect an open tab early (costing the facilitator a fee) or follow another account. Put the seller console behind your own login before exposing it.
+
+The facilitator pays the network fees. `pnpm facilitator` listens on `127.0.0.1` only, and answers `/verify` and `/settle` only to a caller showing the `FACILITATOR_AUTH_TOKEN` it shares with the seller; `/supported` and `/health` need none. Anyone who has the token can still make it pay fees.
 
 What it has to trust: one Stellar RPC server, Horizon, the facilitator, and the issuer of a non-XLM payment asset, who can move or freeze funds.
 

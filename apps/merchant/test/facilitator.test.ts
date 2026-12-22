@@ -4,6 +4,7 @@ import { createFacilitator } from '../src/facilitator.js';
 import { listen, type Running } from './fixtures/listen.js';
 
 let running: Running | undefined;
+const TOKEN = 'a-token-of-enough-length';
 
 afterEach(async () => {
   await running?.close();
@@ -12,7 +13,7 @@ afterEach(async () => {
 
 async function start(): Promise<string> {
   const app = createFacilitator(
-    { port: 0, secretKey: Keypair.random().secret(), rpcUrl: undefined, maxTransactionFeeStroops: 2000000 },
+    { port: 0, secretKey: Keypair.random().secret(), authToken: TOKEN, rpcUrl: undefined, maxTransactionFeeStroops: 2000000 },
     () => undefined,
   );
   running = await listen(app);
@@ -40,10 +41,20 @@ describe('createFacilitator', () => {
     const url = await start();
     const res = await fetch(`${url}${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
       body: JSON.stringify({}),
     });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: 'missing paymentPayload or paymentRequirements' });
+  });
+
+  it.each(['/verify', '/settle'])('answers 401 on %s to a caller without the token', async (path) => {
+    const url = await start();
+    for (const authorization of ['', 'Bearer not-the-token', TOKEN]) {
+      const res = await fetch(`${url}${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization }, body: '{}',
+      });
+      expect(res.status).toBe(401);
+    }
   });
 });

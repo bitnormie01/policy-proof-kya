@@ -45,11 +45,20 @@ export interface AppOverrides {
   report?: () => Promise<unknown>;
 }
 
+function createFacilitatorClient(
+  { facilitatorUrl: url, facilitatorToken: token }: Pick<MerchantConfig, 'facilitatorUrl' | 'facilitatorToken'>,
+): HTTPFacilitatorClient {
+  if (token === undefined) return new HTTPFacilitatorClient({ url });
+  const headers = { Authorization: `Bearer ${token}` };
+  return new HTTPFacilitatorClient({
+    url, createAuthHeaders: async () => ({ verify: headers, settle: headers, supported: headers }),
+  });
+}
+
 export function createPayment(
-  config: Pick<MerchantConfig, 'payTo' | 'facilitatorUrl' | 'asset' | 'priceStroops'>,
+  config: Pick<MerchantConfig, 'payTo' | 'facilitatorUrl' | 'facilitatorToken' | 'asset' | 'priceStroops'>,
 ): RequestHandler {
-  const facilitatorClient = new HTTPFacilitatorClient({ url: config.facilitatorUrl });
-  const resourceServer = new x402ResourceServer(facilitatorClient).register(NETWORK, new ExactStellarScheme());
+  const resourceServer = new x402ResourceServer(createFacilitatorClient(config)).register(NETWORK, new ExactStellarScheme());
   return paymentMiddleware(
     {
       [`GET ${PAID_PATH}`]: {
@@ -68,7 +77,7 @@ export function createPayment(
 }
 
 function defaultTabDeps(config: MerchantConfig, gate: GateDeps): TabDeps {
-  const facilitator = new HTTPFacilitatorClient({ url: config.facilitatorUrl });
+  const facilitator = createFacilitatorClient(config);
   const rpc = createRpc(config.rpcUrl ?? DEFAULT_RPC_URL, 10_000);
   const ledger = new StellarRpc.Server(config.rpcUrl ?? DEFAULT_RPC_URL);
   return {

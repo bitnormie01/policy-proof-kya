@@ -67,6 +67,15 @@ export type ChargeResult = { ok: true; tab: Tab } | ({ ok: false; account?: stri
 /** Ledgers an authorisation must still be valid for when it is taken, so there is time to collect it. */
 export const MIN_COLLECT_LEDGERS = 60;
 
+/** Ledgers one settlement is allowed, counted generously: they go one at a time. */
+export const LEDGERS_PER_SETTLEMENT = 3;
+
+/** Ledgers kept in hand beyond that, for the pause between upkeep runs and a retry. */
+export const COLLECT_MARGIN_LEDGERS = MIN_COLLECT_LEDGERS / 2;
+
+/** Ledgers that must be left to the n-th tab in line, the soonest to expire being the first. */
+const needed = (n: number): number => COLLECT_MARGIN_LEDGERS + n * LEDGERS_PER_SETTLEMENT;
+
 const refuse = (status: TabRefusal['status'], reason: string, detail: string): ChargeResult =>
   ({ ok: false, status, reason, detail });
 
@@ -83,8 +92,9 @@ export class TabBook {
   private readonly open = new Map<string, StoredTab>();
   private readonly closed: StoredTab[] = [];
   private readonly queue = new Map<string, Promise<unknown>>();
-  /** The facilitator signs with one account, so settlements go one at a time. */
-  private settling: Promise<unknown> = Promise.resolve();
+  /** The facilitator signs with one account, so settlements go one at a time, the soonest to expire first. */
+  private readonly waiting: Array<{ expiry: number; run: () => Promise<void> }> = [];
+  private settling = false;
 
   constructor(
     private readonly config: TabConfig,
@@ -114,6 +124,42 @@ export class TabBook {
     const next = (this.queue.get(account) ?? Promise.resolve()).then(work, work);
     this.queue.set(account, next.catch(() => undefined));
     return next;
+  }
+
+  private inTurn<T>(expiry: number, work: () => Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      this.waiting.push({ expiry, run: () => work().then(resolve, reject) });
+      this.waiting.sort((a, b) => a.expiry - b.expiry);
+      void this.drain();
+    });
+  }
+
+  private async drain(): Promise<void> {
+    if (this.settling) return;
+    this.settling = true;
+    for (let next = this.waiting.shift(); next !== undefined; next = this.waiting.shift()) await next.run();
+    this.settling = false;
+  }
+
+  /** Tabs still to be collected for the first time and still collectable, in the order they expire. */
+  private due(ledger: number): StoredTab[] {
+    return [...this.open.values()].filter((t) => t.status === 'open' && t.expirationLedger >= ledger)
+      .sort((a, b) => a.expirationLedger - b.expirationLedger);
+  }
+
+  /**
+   * A shop can settle only so many tabs before they expire. Refuse one that would leave itself, or a tab behind
+   * it in line, too little time.
+   */
+  private full(account: string, expiry: number, ledger: number): Extract<ChargeResult, { ok: false }> | null {
+    const line = this.due(ledger).filter((t) => t.account !== account).map((t) => t.expirationLedger);
+    line.push(expiry);
+    line.sort((a, b) => a - b);
+    if (line.every((at, i) => at < expiry || at - ledger >= needed(i + 1))) return null;
+    return {
+      ok: false, status: 503, reason: 'shop_at_capacity',
+      detail: 'The shop has too many tabs open to be sure of collecting another in time. Try again shortly.',
+    };
   }
 
   list(): Tab[] {
@@ -168,6 +214,10 @@ export class TabBook {
     const tab = this.open.get(account);
     const no = (status: TabRefusal['status'], reason: string, detail: string) =>
       ({ ok: false as const, status, reason, detail });
+    // The chain honours a nonce once: anything more lent against a collected one could never be paid.
+    if (this.closed.some((t) => t.account === account && t.nonce === nonce)) {
+      return no(409, 'spent_nonce', 'That authorisation has been collected. Start a new tab with a new nonce.');
+    }
     if (tab?.status === 'unpaid') {
       return no(402, 'unpaid_tab', `An earlier tab of ${formatAmount(BigInt(tab.outstanding))} could not be collected.`);
     }
@@ -197,9 +247,12 @@ export class TabBook {
     const nonce = payment.nonce as string;
     const expirationLedger = payment.expirationLedger as number;
     const total = BigInt(first.requirements.amount);
-    if (expirationLedger - (await this.deps.latestLedger()) < MIN_COLLECT_LEDGERS) {
+    const ledger = await this.deps.latestLedger();
+    if (expirationLedger - ledger < MIN_COLLECT_LEDGERS) {
       return refuse(402, 'expires_too_soon', 'The authorisation expires before the shop could collect it.');
     }
+    const busy = this.full(account, expirationLedger, ledger);
+    if (busy !== null) return busy;
 
     const verdict = await this.deps.verify({ account, agentKeys: payment.agentKeys, ruleIds: payment.ruleIds });
     if (!verdict.ok) return refuse(403, verdict.reason, verdict.detail);
@@ -227,6 +280,8 @@ export class TabBook {
       // The tab may have moved while this request was being checked.
       const now = this.fits(payment);
       if (!now.ok) return now;
+      const nowBusy = this.full(account, expirationLedger, ledger);
+      if (nowBusy !== null) return nowBusy;
       const next: StoredTab = {
         account,
         nonce,
@@ -256,9 +311,8 @@ export class TabBook {
       const earlier = tab.submitted !== undefined && (await this.deps.succeeded?.(tab.submitted)) === true;
       const submit = async (): Promise<Awaited<ReturnType<TabDeps['facilitator']['settle']>>> => (earlier ? { success: true, transaction: tab.submitted as string }
         : this.deps.facilitator.settle(tab.voucher.payload, tab.voucher.requirements));
-      const submitted = this.settling.then(submit, submit);
-      this.settling = submitted.catch(() => undefined);
-      const result = await submitted;
+      // A retry of a failed one gives way to every tab not yet tried.
+      const result = await this.inTurn(tab.status === 'unpaid' ? Number.MAX_SAFE_INTEGER : tab.expirationLedger, submit);
       if (result.success) {
         const done: StoredTab = { ...tab, status: 'collected', transaction: result.transaction };
         delete done.error;
@@ -278,18 +332,20 @@ export class TabBook {
   }
 
   /**
-   * Collect tabs whose authorisation is close to expiring, and try failed ones again while they last: a
-   * settlement can fail for a passing reason.
+   * Collect the tabs that can no longer wait, and try failed ones again while they last: a settlement can fail
+   * for a passing reason. The more tabs are open, the earlier this starts.
    */
   async collectExpiring(): Promise<void> {
     const ledger = await this.deps.latestLedger();
+    const line = this.due(ledger);
+    // Everything up to the last tab that is running short of time has to go now.
+    let count = 0;
+    line.forEach((tab, i) => { if (tab.expirationLedger - ledger < needed(i + 1)) count = i + 1; });
+    const retries = [...this.open.values()].filter((t) => t.status === 'unpaid' && t.expirationLedger >= ledger);
     const failures: unknown[] = [];
-    for (const tab of [...this.open.values()]) {
-      const left = tab.expirationLedger - ledger;
-      if (left < 0 || (tab.status === 'open' && left >= MIN_COLLECT_LEDGERS / 2)) continue;
-      // One account's trouble must not stop the others being collected.
-      await this.collect(tab.account).catch((err: unknown) => failures.push(err));
-    }
+    // One account's trouble must not stop the others being collected.
+    await Promise.all([...line.slice(0, count), ...retries].map((tab) =>
+      this.collect(tab.account).catch((err: unknown) => failures.push(err))));
     if (failures.length > 0) throw failures[0];
   }
 }
