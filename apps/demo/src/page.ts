@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { Assertion } from './smart-account.js';
+import type { Assertion } from '@ppkya/account';
 
 export interface Passkey { spki: Buffer; credentialId: Buffer }
 export interface Line { text: string; href?: string; ok?: boolean }

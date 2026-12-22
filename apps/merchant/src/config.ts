@@ -14,6 +14,8 @@ export interface MerchantConfig {
   facilitatorUrl: string;
   rpcUrl: string | undefined;
   ceilingStroops: bigint | undefined;
+  /** Token contract the merchant is paid in, and that the caps must be on. XLM when unset. */
+  asset?: string;
 }
 
 export interface FacilitatorConfig {
@@ -55,7 +57,12 @@ export function loadConfig(env: Env = process.env): MerchantConfig {
     }
     ceilingStroops = BigInt(ceilingRaw);
   }
+  const asset = readOptional(env, 'PAYMENT_ASSET');
+  if (asset !== undefined && !StrKey.isValidContract(asset)) {
+    throw new Error('PAYMENT_ASSET must be a token contract C-address');
+  }
   return {
+    ...(asset === undefined ? {} : { asset }),
     port: readPort(env, 'PORT', DEFAULT_PORT),
     payTo,
     facilitatorUrl: readOptional(env, 'X402_FACILITATOR_URL') ?? DEFAULT_FACILITATOR_URL,

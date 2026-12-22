@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@ppkya/account": "workspace:*",
     "@ppkya/merchant": "workspace:*",
     "@ppkya/verifier": "workspace:*",
     "@stellar/stellar-sdk": "17.4.0",

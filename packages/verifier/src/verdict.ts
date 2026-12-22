@@ -2,39 +2,29 @@ import {
   ACCOUNT_WASM_HASH, LEDGERS_PER_DAY, MAX_RULE_IDS, SPENDING_LIMIT_POLICY, WEBAUTHN_VERIFIER, XLM_SAC,
 } from './constants';
 import { signerKey } from './keys';
-import type { DecodedRule, Evidence, ReadState, ReasonCode, RuleEvidence, SpendingLimit, Verdict, VerifyInput } from './types';
+import type {
+  DecodedRule, Evidence, ReadState, ReasonCode, RuleEvidence, SignerRef, SpendingLimit, Verdict, VerifyInput,
+} from './types';
 
 const ERRORS: Record<ReasonCode, string> = {
   untrusted_account: '403: untrusted account',
   rules_unreadable: '403: rules unreadable',
   unbounded_agent: '403: unbounded agent',
+  no_agent_rule: '403: no agent rule',
   no_human_owner: '403: no human owner',
 };
 
-export interface DecideOptions { ceilingStroops: bigint }
-
-function isExpired(rule: DecodedRule, ledger: number): boolean {
-  return rule.validUntil !== null && rule.validUntil < ledger;
+export interface DecideOptions {
+  ceilingStroops: bigint;
+  /** The token contract the caps must be on: the asset the merchant is paid in. Defaults to XLM. */
+  asset?: string;
 }
 
-function ruleEvidence(rule: DecodedRule, read: ReadState): RuleEvidence {
-  return {
-    id: rule.id,
-    contextType: rule.contextType,
-    target: rule.target,
-    signerKeys: rule.signers.map(signerKey),
-    policies: rule.policies,
-    validUntil: rule.validUntil,
-    expired: isExpired(rule, read.ledger),
-    limit: read.limits.get(rule.id) ?? null,
-  };
-}
-
-function isBounded(rule: RuleEvidence, ceiling: bigint): boolean {
-  if (rule.contextType !== 'CallContract' || rule.target !== XLM_SAC) return false;
-  if (!rule.policies.includes(SPENDING_LIMIT_POLICY) || rule.limit === null) return false;
-  const daily = dailyEquivalent(rule.limit);
-  return daily !== null && daily <= ceiling;
+/** Stroops (7 decimal places) as a plain decimal, for messages. */
+export function formatAmount(stroops: bigint): string {
+  const whole = stroops / 10_000_000n;
+  const fraction = (stroops % 10_000_000n).toString().padStart(7, '0').replace(/0+$/, '');
+  return fraction === '' ? `${whole}` : `${whole}.${fraction}`;
 }
 
 export function dailyEquivalent(limit: SpendingLimit): bigint | null {
@@ -43,55 +33,155 @@ export function dailyEquivalent(limit: SpendingLimit): bigint | null {
   return amount * BigInt(Math.ceil(LEDGERS_PER_DAY / limit.periodLedgers));
 }
 
-export function decide(read: ReadState, input: VerifyInput, opts: DecideOptions): Verdict {
-  const rules = read.rules.map((r) => ruleEvidence(r, read));
+function isPasskey(signer: SignerRef): boolean {
+  return signer.kind === 'External' && signer.verifier === WEBAUTHN_VERIFIER
+    && signer.keyData.length >= 65 && signer.keyData[0] === 0x04;
+}
+
+type Assessment = Pick<RuleEvidence, 'status' | 'why' | 'dailyStroops'>;
+
+/**
+ * Sorts one rule into "only the passkey can use it", "capped transfers of the asset" or "open".
+ * Anything this code does not positively recognise is open: a new kind of rule must fail closed.
+ */
+function assessRule(rule: DecodedRule, read: ReadState, agent: Set<string>, asset: string): Assessment {
+  const is = (status: RuleEvidence['status'], why: string, daily: bigint | null = null): Assessment =>
+    ({ status, why, dailyStroops: daily === null ? null : daily.toString() });
+  if (rule.validUntil !== null && rule.validUntil < read.ledger) {
+    return is('expired', `Expired at ledger ${rule.validUntil}; the chain refuses it.`);
+  }
+
+  // Only the pinned spending-limit policy is understood. Any other policy is code that, not this list of
+  // keys, decides who may use the rule, so the rule could be open to anyone.
+  const unknownPolicy = rule.policies.some((p) => p !== SPENDING_LIMIT_POLICY);
+  if (unknownPolicy) return is('open', 'Carries a policy this merchant does not know, which can decide who may use it.');
+
+  const passkeyOnly = rule.signers.length > 0 && rule.signers.every(isPasskey)
+    && !rule.signers.some((s) => agent.has(signerKey(s)));
+  if (passkeyOnly) return is('owner', 'Only the passkey can use this rule.');
+
+  const capped = rule.policies.length === 1;
+  if (rule.contextType === 'CallContract' && rule.target === asset && capped) {
+    const limit = read.limits.get(rule.id) ?? null;
+    const daily = limit === null ? null : dailyEquivalent(limit);
+    if (daily === null) return is('open', 'Its spending limit cannot be read.');
+    return is('capped', `May only transfer the payment asset, at most ${formatAmount(daily)} a day.`, daily);
+  }
+
+  if (rule.contextType === 'Default') {
+    return is('open', 'No limit: these keys can do anything the account can, including changing its rules.');
+  }
+  if (rule.contextType === 'CallContract' && rule.target === read.account) {
+    return is('open', 'Lets these keys call the account itself, so they can rewrite its rules or move its funds.');
+  }
+  if (rule.contextType === 'CallContract' && rule.target === asset) {
+    return is('open', 'No spending limit on the payment asset.');
+  }
+  return is('open', 'Not a capped transfer of the payment asset.');
+}
+
+function ruleEvidence(rule: DecodedRule, read: ReadState, agent: Set<string>, asset: string): RuleEvidence {
+  return {
+    id: rule.id,
+    name: rule.name,
+    contextType: rule.contextType,
+    target: rule.target,
+    signerKeys: rule.signers.map(signerKey),
+    passkeySigners: rule.signers.filter(isPasskey).map(signerKey),
+    policies: rule.policies,
+    validUntil: rule.validUntil,
+    expired: rule.validUntil !== null && rule.validUntil < read.ledger,
+    limit: read.limits.get(rule.id) ?? null,
+    ...assessRule(rule, read, agent, asset),
+  };
+}
+
+/**
+ * The account-level question, plus (when `payment` is given) whether this payment's own keys and rules
+ * are among the capped ones. Every live rule has to be passkey-only or capped, whoever holds its keys:
+ * a second key is as good a way out of the account as the first.
+ */
+function evaluate(read: ReadState, payment: VerifyInput | null, opts: DecideOptions): Verdict {
+  const asset = opts.asset ?? XLM_SAC;
+  const agent = new Set(payment?.agentKeys ?? []);
+  const rules = read.rules.map((r) => ruleEvidence(r, read, agent, asset));
+  const live = rules.filter((r) => !r.expired);
+  const capped = live.filter((r) => r.status === 'capped');
+  const total = capped.reduce((sum, r) => sum + BigInt(r.dailyStroops ?? '0'), 0n);
   const evidence: Evidence = {
     account: read.account,
     ledger: read.ledger,
     wasmHash: read.instance?.wasmHash ?? null,
     nextId: read.instance?.nextId ?? null,
     count: read.instance?.count ?? null,
+    asset,
+    ceilingStroops: opts.ceilingStroops.toString(),
+    dailyTotalStroops: read.complete ? total.toString() : null,
     rules,
-    agentKeys: input.agentKeys,
-    signedRuleIds: input.ruleIds,
+    agentKeys: payment?.agentKeys ?? [],
+    signedRuleIds: payment?.ruleIds ?? [],
     failedRuleId: null,
   };
-  const refuse = (reason: ReasonCode, failedRuleId: number | null = null): Verdict => ({
-    ok: false, reason, error: ERRORS[reason], evidence: { ...evidence, failedRuleId },
+  const refuse = (reason: ReasonCode, detail: string, failedRuleId: number | null = null): Verdict => ({
+    ok: false, reason, error: ERRORS[reason], detail, evidence: { ...evidence, failedRuleId },
   });
 
-  if (read.instance === null || read.instance.wasmHash !== ACCOUNT_WASM_HASH) return refuse('untrusted_account');
+  if (read.instance === null) return refuse('untrusted_account', 'This address is not a smart-account contract.');
+  if (read.instance.wasmHash !== ACCOUNT_WASM_HASH) {
+    return refuse('untrusted_account', 'The account runs contract code this merchant has not reviewed.');
+  }
 
   const { nextId, count } = read.instance;
-  if (nextId === null || count === null || nextId > MAX_RULE_IDS) return refuse('rules_unreadable');
-  if (!read.complete || read.rules.length !== count) return refuse('rules_unreadable');
-  for (const r of rules) {
-    if (r.policies.includes(SPENDING_LIMIT_POLICY) && r.limit === null) return refuse('rules_unreadable', r.id);
+  if (nextId === null || count === null || nextId > MAX_RULE_IDS) {
+    return refuse('rules_unreadable', `The account's rules cannot be listed (at most ${MAX_RULE_IDS} rule ids).`);
+  }
+  if (!read.complete || read.rules.length !== count) {
+    return refuse('rules_unreadable', 'Not every rule on the account could be read.');
+  }
+  for (const r of live) {
+    if (r.policies.includes(SPENDING_LIMIT_POLICY) && r.limit === null) {
+      return refuse('rules_unreadable', `The spending limit of rule ${r.id} could not be read.`, r.id);
+    }
   }
 
-  const agent = new Set(input.agentKeys);
-  const holdsAgent = (r: RuleEvidence): boolean => r.signerKeys.some((k) => agent.has(k));
-  const live = rules.filter((r) => !r.expired);
-  if (!live.some(holdsAgent)) return refuse('unbounded_agent');
-  // A policy-only rule has no signers, so any caller can spend through it, the agent included.
-  const agentRules = live.filter((r) => holdsAgent(r) || (r.signerKeys.length === 0 && r.policies.length > 0));
-  for (const r of agentRules) {
-    if (!isBounded(r, opts.ceilingStroops)) return refuse('unbounded_agent', r.id);
-  }
-  // The rules this payment signed with are what authorise it on chain: each must be one checked above.
-  if (input.ruleIds.length === 0) return refuse('unbounded_agent');
-  const unchecked = input.ruleIds.find((id) => !agentRules.some((r) => r.id === id));
-  if (unchecked !== undefined) return refuse('unbounded_agent', unchecked);
-  // The agent chooses which of its rules pays, so their daily caps add up.
-  const total = agentRules.reduce((sum, r) => sum + (r.limit === null ? 0n : (dailyEquivalent(r.limit) ?? 0n)), 0n);
-  if (total > opts.ceilingStroops) return refuse('unbounded_agent');
+  const open = live.find((r) => r.status === 'open');
+  if (open) return refuse('unbounded_agent', `Rule ${open.id} "${open.name}": ${open.why}`, open.id);
 
-  const owner = read.rules.some((rule) => {
-    if (isExpired(rule, read.ledger) || rule.contextType !== 'Default') return false;
-    const hasPasskey = rule.signers.some((s) => s.kind === 'External' && s.verifier === WEBAUTHN_VERIFIER);
-    return hasPasskey && !rule.signers.map(signerKey).some((k) => agent.has(k));
-  });
-  if (!owner) return refuse('no_human_owner');
+  if (payment !== null) {
+    const usable = capped.filter((r) => r.signerKeys.some((k) => agent.has(k)));
+    if (usable.length === 0) return refuse('unbounded_agent', 'The key that signed this payment is in no capped rule.');
+    if (payment.ruleIds.length === 0) return refuse('unbounded_agent', 'The payment names no rule.');
+    const unchecked = payment.ruleIds.find((id) => !usable.some((r) => r.id === id));
+    if (unchecked !== undefined) {
+      return refuse('unbounded_agent', `The payment is signed under rule ${unchecked}, not a capped rule of that key.`, unchecked);
+    }
+  } else if (capped.length === 0) {
+    return refuse('no_agent_rule', 'No rule lets an agent pay from this account under a cap.');
+  }
+
+  // Each rule has its own allowance and an agent may hold any of their keys, so the daily caps add up.
+  const ceiling = opts.ceilingStroops;
+  if (total > ceiling) {
+    const single = capped.find((r) => BigInt(r.dailyStroops ?? '0') > ceiling);
+    return refuse('unbounded_agent', `The daily caps add up to ${formatAmount(total)}; this merchant accepts `
+      + `at most ${formatAmount(ceiling)}.`, single?.id ?? null);
+  }
+
+  const owner = live.some((r) => r.status === 'owner' && r.contextType === 'Default'
+    && r.policies.length === 0 && r.validUntil === null);
+  if (!owner) {
+    return refuse('no_human_owner', 'No lasting Default rule is held by a passkey alone, so nobody can revoke the agent.');
+  }
 
   return { ok: true, evidence };
+}
+
+/** The verdict on one signed payment. */
+export function decide(read: ReadState, input: VerifyInput, opts: DecideOptions): Verdict {
+  return evaluate(read, input, opts);
+}
+
+/** The verdict on an account before any payment: would a capped agent of this account be served? */
+export function assessAccount(read: ReadState, opts: DecideOptions): Verdict {
+  return evaluate(read, null, opts);
 }

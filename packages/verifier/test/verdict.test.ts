@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Keypair } from '@stellar/stellar-sdk';
-import { dailyEquivalent, decide } from '../src/verdict';
+import { assessAccount, dailyEquivalent, decide, formatAmount } from '../src/verdict';
 import {
   ACCOUNT_WASM_HASH, ED25519_VERIFIER, SPENDING_LIMIT_POLICY, WEBAUTHN_VERIFIER, XLM_SAC,
 } from '../src/constants';
@@ -121,11 +121,86 @@ describe('decide', () => {
     expect(decide(state([ownerRule], {}, []), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: null } });
   });
   it('refuses when no Default rule holds a passkey', () => {
-    expect(decide(state([{ ...ownerRule, signers: [] }, cappedRule]), INPUT, CEILING)).toMatchObject({ reason: 'no_human_owner', error: '403: no human owner' });
+    expect(decide(state([cappedRule]), INPUT, CEILING)).toMatchObject({ reason: 'no_human_owner', error: '403: no human owner' });
   });
   it('refuses when the only passkey rule also holds the agent key', () => {
     const shared: DecodedRule = { ...ownerRule, signers: [...ownerRule.signers, { kind: 'External', verifier: ED25519_VERIFIER, keyData: AGENT }] };
     expect(decide(state([shared, cappedRule]), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: 0 } });
+  });
+});
+
+// A rule for a key that did NOT sign this payment is still a way to spend from the account.
+describe('rules for other keys', () => {
+  const otherKp = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9));
+  const OTHER = Uint8Array.from(otherKp.rawPublicKey());
+  const otherSigner = { kind: 'External' as const, verifier: ED25519_VERIFIER, keyData: OTHER };
+  const refusedFor = (rule: DecodedRule, limits: Array<[number, SpendingLimit | null]> = [[1, DAY]]) =>
+    expect(decide(state([ownerRule, cappedRule, rule], {}, limits), INPUT, CEILING))
+      .toMatchObject({ ok: false, reason: 'unbounded_agent', evidence: { failedRuleId: rule.id } });
+
+  it('refuses a second, uncapped rule for another key', () => {
+    refusedFor({ ...unboundedRule, signers: [otherSigner] });
+  });
+  it('refuses an uncapped token rule for another key', () => {
+    refusedFor({ ...unboundedRule, contextType: 'CallContract', target: XLM_SAC, signers: [otherSigner] });
+  });
+  it('refuses a rule that lets another key call the account itself', () => {
+    refusedFor({ ...unboundedRule, contextType: 'CallContract', target: ACCOUNT, signers: [otherSigner] });
+  });
+  it('refuses a passkey rule that hands control to a policy', () => {
+    refusedFor({ ...ownerRule, id: 2, policies: [ED25519_VERIFIER] });
+  });
+  it('refuses a passkey rule that also holds an ordinary key behind a policy', () => {
+    refusedFor({ ...ownerRule, id: 2, signers: [...ownerRule.signers, otherSigner], policies: [ED25519_VERIFIER] });
+  });
+  it('refuses a capped rule that carries a second, unknown policy', () => {
+    refusedFor({ ...cappedRule, id: 2, signers: [otherSigner], policies: [SPENDING_LIMIT_POLICY, ED25519_VERIFIER] },
+      [[1, DAY], [2, DAY]]);
+  });
+  it('refuses a delegated signer outside a capped rule', () => {
+    refusedFor({ ...unboundedRule, signers: [{ kind: 'Delegated', address: otherKp.publicKey() }] });
+  });
+  it('adds the cap of a rule for another key to the daily total', () => {
+    const half: SpendingLimit = { spendingLimitStroops: '600000000', periodLedgers: 17280 };
+    const second: DecodedRule = { ...cappedRule, id: 2, signers: [otherSigner] };
+    expect(decide(state([ownerRule, cappedRule, second], {}, [[1, half], [2, half]]), INPUT, CEILING))
+      .toMatchObject({ ok: false, reason: 'unbounded_agent', evidence: { failedRuleId: null } });
+  });
+});
+
+describe('owner rule, asset and reasons', () => {
+  it('needs an owner rule that never expires', () => {
+    expect(decide(state([{ ...ownerRule, validUntil: 5000 }, cappedRule]), INPUT, CEILING))
+      .toMatchObject({ ok: false, reason: 'no_human_owner' });
+  });
+  it('requires the caps to be on the asset the merchant is paid in', () => {
+    const asset = 'CA6L3ETVTOQUTHEVX7SOMNJVZXKNTB6MJ7ER4GVM54BC3X8BGXJZTKQJ';
+    const other: DecodedRule = { ...cappedRule, target: asset };
+    expect(decide(state([ownerRule, other]), INPUT, { ...CEILING, asset }).ok).toBe(true);
+    expect(decide(state([ownerRule, cappedRule]), INPUT, { ...CEILING, asset }))
+      .toMatchObject({ ok: false, reason: 'unbounded_agent', evidence: { failedRuleId: 1 } });
+  });
+  it('gives every rule a status and a reason a person can read', () => {
+    const v = decide(state([ownerRule, cappedRule, { ...unboundedRule, validUntil: 999 }]), INPUT, CEILING);
+    expect(v.evidence.rules.map((r) => r.status)).toEqual(['owner', 'capped', 'expired']);
+    expect(v.evidence.rules[1]?.why).toBe('May only transfer the payment asset, at most 5 a day.');
+    expect(v.evidence.dailyTotalStroops).toBe('50000000');
+  });
+  it('formats stroops as a decimal', () => {
+    expect([formatAmount(50000000n), formatAmount(1000000n), formatAmount(1n)]).toEqual(['5', '0.1', '0.0000001']);
+  });
+});
+
+describe('assessAccount', () => {
+  it('passes an account with a capped agent before any payment', () => {
+    expect(assessAccount(state([ownerRule, cappedRule]), CEILING).ok).toBe(true);
+  });
+  it('refuses an account with no agent rule yet', () => {
+    expect(assessAccount(state([ownerRule], {}, []), CEILING)).toMatchObject({ ok: false, reason: 'no_agent_rule' });
+  });
+  it('refuses any open rule, whoever holds it', () => {
+    expect(assessAccount(state([ownerRule, cappedRule, unboundedRule]), CEILING))
+      .toMatchObject({ ok: false, reason: 'unbounded_agent', evidence: { failedRuleId: 2 } });
   });
 });
 

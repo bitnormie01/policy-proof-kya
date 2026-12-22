@@ -80,15 +80,17 @@ export function decodePayment(header: string): DecodedPayment {
   const asset = Address.fromScAddress(call.contractAddress).toString();
   const base = { account, asset, payTo, amount: amount.toString() };
   if (!StrKey.isValidContract(account)) return { ...base, agentKeys: [], ruleIds: [] };
-  for (const entry of op.auth ?? []) {
+  const own = (op.auth ?? []).flatMap((entry) => {
     const creds = entry.credentials;
     const address =
       creds.type === 'sorobanCredentialsAddress' ? creds.address
         : creds.type === 'sorobanCredentialsAddressV2' ? creds.addressV2
           : null;
-    if (address === null) continue;
-    if (Address.fromScAddress(address.address).toString() !== account) continue;
-    return { ...base, ...readAuthPayload(address.signature) };
-  }
-  return fail('no auth entry signed by the paying account');
+    return address !== null && Address.fromScAddress(address.address).toString() === account ? [address] : [];
+  });
+  const [first, ...rest] = own;
+  if (first === undefined) return fail('no auth entry signed by the paying account');
+  // A second entry could name other rules than the ones checked here.
+  if (rest.length > 0) return fail('expected exactly one auth entry for the paying account');
+  return { ...base, ...readAuthPayload(first.signature) };
 }

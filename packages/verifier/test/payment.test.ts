@@ -23,7 +23,7 @@ function authPayload(ruleIds: number[]): xdr.ScVal {
   ]);
 }
 
-function header(from: string, fn = 'transfer', withAuth = true): string {
+function header(from: string, fn = 'transfer', withAuth = true, copies = 1): string {
   const invoke = new xdr.InvokeContractArgs({
     contractAddress: new Address(XLM_SAC).toScAddress(),
     functionName: fn,
@@ -39,7 +39,7 @@ function header(from: string, fn = 'transfer', withAuth = true): string {
     }),
   });
   const tx = new TransactionBuilder(new Account(READ_SOURCE_ACCOUNT, '0'), { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
-    .addOperation(Operation.invokeHostFunction({ func: xdr.HostFunction.hostFunctionTypeInvokeContract(invoke), auth: withAuth ? [entry] : [] }))
+    .addOperation(Operation.invokeHostFunction({ func: xdr.HostFunction.hostFunctionTypeInvokeContract(invoke), auth: withAuth ? Array<typeof entry>(copies).fill(entry) : [] }))
     .setTimeout(60)
     .build();
   const body = { x402Version: 2, accepted: { scheme: 'exact', network: 'stellar:testnet' }, payload: { transaction: tx.toXDR() } };
@@ -66,5 +66,8 @@ describe('decodePayment', () => {
   });
   it('throws PaymentDecodeError when the paying account signed nothing', () => {
     expect(() => decodePayment(header(ACCOUNT, 'transfer', false))).toThrow(PaymentDecodeError);
+  });
+  it('refuses two auth entries for the paying account, which could name different rules', () => {
+    expect(() => decodePayment(header(ACCOUNT, 'transfer', true, 2))).toThrow(/exactly one auth entry/);
   });
 });

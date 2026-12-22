@@ -57,12 +57,13 @@ describe('createGate', () => {
     ['rules_unreadable', '403: rules unreadable'],
     ['unbounded_agent', '403: unbounded agent'],
     ['no_human_owner', '403: no human owner'],
+    ['no_agent_rule', '403: no agent rule'],
   ] as const)('answers 403 for %s with the error and the evidence', async (reason, error) => {
     const verdict = refusal(reason, error);
     const url = await start({ decode: () => PAYMENT, verify: async () => verdict });
     const res = await fetch(url, { headers: { [PAYMENT_HEADER]: 'x' } });
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error, reason, evidence: verdict.evidence });
+    expect(await res.json()).toEqual({ error, reason, detail: 'why', evidence: verdict.evidence });
   });
 
   it('gates a payment sent in the legacy X-PAYMENT header, which x402 also settles', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { xdr } from '@stellar/stellar-sdk';
-import { verifyPayerWith } from '../src/verify';
+import { inspectAccountWith, verifyPayerWith } from '../src/verify';
+import { VerifierUnavailableError } from '../src/errors';
 import type { RpcLike, SimResult } from '../src/rpc';
 import type { InstanceRead } from '../src/types';
 import {
@@ -25,11 +26,13 @@ function fake(instance: InstanceRead | null, rules: Record<number, unknown>): Rp
     readInstance: async () => instance,
     simulateRead: async (_c: string, method: string, args: xdr.ScVal[]): Promise<SimResult> => {
       methods.push(method);
-      if (method === 'get_spending_limit_data') return { ok: true, retval: { spending_limit: 50000000n, period_ledgers: 17280 } };
+      const latestLedger = instance?.ledger ?? 777;
+      if (method === 'get_spending_limit_data') return { ok: true, retval: { spending_limit: 50000000n, period_ledgers: 17280 }, latestLedger };
       const a = args[0];
       const id = a && a.type === 'scvU32' ? a.u32 : -1;
       const rule = rules[id];
-      return rule === undefined ? { ok: false, error: 'Error(Contract, #3000)' } : { ok: true, retval: rule };
+      return rule === undefined
+        ? { ok: false, error: 'Error(Contract, #3000)', latestLedger } : { ok: true, retval: rule, latestLedger };
     },
   };
 }
@@ -59,5 +62,36 @@ describe('verifyPayerWith', () => {
     const rpc = fake({ wasmHash: ACCOUNT_WASM_HASH, nextId: 2, count: 2, ledger: 500 }, RULES);
     const v = await verifyPayerWith(rpc, { account: ACCOUNT, agentKeys: [AGENT_KEY], ruleIds: [1] }, { ceilingStroops: 10n });
     expect(v).toMatchObject({ ok: false, reason: 'unbounded_agent', evidence: { failedRuleId: 1 } });
+  });
+});
+
+// Reads that straddle a ledger close could show two loose rules tightened in turn.
+describe('one-ledger snapshot', () => {
+  const INSTANCE = { wasmHash: ACCOUNT_WASM_HASH, nextId: 2, count: 2, ledger: 500 };
+  const skewed = (stale: number): RpcLike => {
+    let reads = 0;
+    const base = fake(INSTANCE, RULES);
+    return {
+      ...base,
+      async simulateRead(c, method, args) {
+        const result = await base.simulateRead(c, method, args);
+        return { ...result, latestLedger: ++reads <= stale ? 501 : 500 };
+      },
+    };
+  };
+  it('reads again when the answers came from different ledgers', async () => {
+    const v = await verifyPayerWith(skewed(1), { account: ACCOUNT, agentKeys: [AGENT_KEY], ruleIds: [1] });
+    expect(v.ok).toBe(true);
+  });
+  it('gives up rather than judge a mixed view', async () => {
+    let reads = 0;
+    const base = fake(INSTANCE, RULES);
+    const alternating: RpcLike = {
+      ...base,
+      async simulateRead(c, method, args) {
+        return { ...(await base.simulateRead(c, method, args)), latestLedger: 600 + (reads++ % 2) };
+      },
+    };
+    await expect(inspectAccountWith(alternating, ACCOUNT)).rejects.toBeInstanceOf(VerifierUnavailableError);
   });
 });

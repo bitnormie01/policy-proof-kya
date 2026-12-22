@@ -1,4 +1,4 @@
-import type { DecodedPayment, Evidence, Verdict } from '@ppkya/verifier';
+import type { DecodedPayment, Evidence, ReasonCode, Verdict } from '@ppkya/verifier';
 
 export const ACCOUNT = 'CC4MVWB4GU2M7HALDMBSIUEY5NDH6POS7AM7FUKPCMYFISTHLM7WJKKR';
 
@@ -17,6 +17,9 @@ export const EVIDENCE: Evidence = {
   wasmHash: 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
   nextId: 2,
   count: 2,
+  asset: PAYMENT.asset,
+  ceilingStroops: '50000000',
+  dailyTotalStroops: '50000000',
   rules: [],
   agentKeys: PAYMENT.agentKeys,
   signedRuleIds: [1],
@@ -25,6 +28,6 @@ export const EVIDENCE: Evidence = {
 
 export const PASS: Verdict = { ok: true, evidence: EVIDENCE };
 
-export function refusal(reason: 'untrusted_account' | 'rules_unreadable' | 'unbounded_agent' | 'no_human_owner', error: string): Verdict {
-  return { ok: false, reason, error, evidence: { ...EVIDENCE, failedRuleId: reason === 'unbounded_agent' ? 1 : null } };
+export function refusal(reason: ReasonCode, error: string): Verdict {
+  return { ok: false, reason, error, detail: 'why', evidence: { ...EVIDENCE, failedRuleId: reason === 'unbounded_agent' ? 1 : null } };
 }

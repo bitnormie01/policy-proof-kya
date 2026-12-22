@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   NETWORK_PASSPHRASE, READ_SOURCE_ACCOUNT, WEBAUTHN_VERIFIER, XLM_SAC, decodePayment, signerKey,
 } from '@ppkya/verifier';
-import { signerFromScVal } from '../../../packages/verifier/src/keys';
+import { signerFromScVal } from '../../verifier/src/keys';
 import { transferOperation } from '../src/chain';
 import {
   authDigest, cappedRuleArgs, compactLowS, ed25519Signer, entryAddress, passkeySigner, signedEntry, signerScVal,

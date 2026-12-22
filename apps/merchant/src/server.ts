@@ -14,7 +14,7 @@ export interface AppOverrides {
   log?: (line: string) => void;
 }
 
-export function createPayment(config: Pick<MerchantConfig, 'payTo' | 'facilitatorUrl'>): RequestHandler {
+export function createPayment(config: Pick<MerchantConfig, 'payTo' | 'facilitatorUrl' | 'asset'>): RequestHandler {
   const facilitatorClient = new HTTPFacilitatorClient({ url: config.facilitatorUrl });
   const resourceServer = new x402ResourceServer(facilitatorClient).register(NETWORK, new ExactStellarScheme());
   return paymentMiddleware(
@@ -24,9 +24,9 @@ export function createPayment(config: Pick<MerchantConfig, 'payTo' | 'facilitato
           scheme: 'exact',
           network: NETWORK,
           payTo: config.payTo,
-          price: { asset: XLM_SAC, amount: PRICE_STROOPS },
+          price: { asset: config.asset ?? XLM_SAC, amount: PRICE_STROOPS },
         },
-        description: 'Agent report (0.1 XLM)',
+        description: 'Agent report',
         mimeType: 'application/json',
       },
     },

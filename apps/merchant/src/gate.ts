@@ -19,13 +19,14 @@ export interface GateDeps {
   verify: (input: VerifyInput) => Promise<Verdict>;
 }
 
-export function defaultGateDeps(config: Pick<MerchantConfig, 'rpcUrl' | 'ceilingStroops'>): GateDeps {
+export function defaultGateDeps(config: Pick<MerchantConfig, 'rpcUrl' | 'ceilingStroops' | 'asset'>): GateDeps {
   return {
     decode: decodePayment,
     verify: (input) =>
       verifyPayer(input, {
         ...(config.rpcUrl === undefined ? {} : { rpcUrl: config.rpcUrl }),
         ...(config.ceilingStroops === undefined ? {} : { ceilingStroops: config.ceilingStroops }),
+        ...(config.asset === undefined ? {} : { asset: config.asset }),
       }),
   };
 }
@@ -69,7 +70,9 @@ export function createGate(deps: GateDeps): RequestHandler {
     }
     if (!verdict.ok) {
       res.locals.reason = verdict.reason;
-      res.status(403).json({ error: verdict.error, reason: verdict.reason, evidence: verdict.evidence });
+      res.status(403).json({
+        error: verdict.error, reason: verdict.reason, detail: verdict.detail, evidence: verdict.evidence,
+      });
       return;
     }
     res.locals.verdict = verdict;

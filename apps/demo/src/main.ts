@@ -6,14 +6,11 @@ import type { Express } from 'express';
 import { createApp, createFacilitator } from '@ppkya/merchant';
 import { ACCOUNT_WASM_HASH, DEFAULT_RPC_URL } from '@ppkya/verifier';
 import {
-  deployAccount, explorer, fundedKeypair, invokeOperation, server, simulate, submit, transferOperation, xlmBalance,
-} from './chain.js';
-import { preparePayment, signTransfer, type Agent } from './agent.js';
+  accountConstructorArgs, authDigest, cappedRuleArgs, deployAccount, ed25519Signer, entryAddress, explorer,
+  fundedKeypair, invokeOperation, passkeySignature, passkeySigner, preparePayment, server, signTransfer,
+  signedEntry, simulate, submit, transferOperation, xlmBalance, type Agent,
+} from '@ppkya/account';
 import { startPage, type Line, type Page } from './page.js';
-import {
-  accountConstructorArgs, authDigest, cappedRuleArgs, ed25519Signer, entryAddress, passkeySignature, passkeySigner,
-  signedEntry,
-} from './smart-account.js';
 
 const XLM = 10_000_000n;
 const CAP = 5n * XLM;
