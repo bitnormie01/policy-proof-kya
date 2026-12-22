@@ -245,7 +245,8 @@ async function main(): Promise<void> {
       await new Promise(() => {});
     }
   } catch (err) {
-    console.error(`Demo stopped: ${err instanceof Error ? err.message : String(err)}`);
+    // The RPC client rejects with plain objects, which would otherwise print as [object Object].
+    console.error(`Demo stopped: ${err instanceof Error ? err.message : JSON.stringify(err)}`);
     process.exitCode = 1;
   } finally {
     await agent?.close();
