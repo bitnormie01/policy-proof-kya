@@ -97,6 +97,26 @@ describe('decide', () => {
     const other: DecodedRule = { ...cappedRule, target: SPENDING_LIMIT_POLICY };
     expect(decide(state([ownerRule, other]), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: 1 } });
   });
+  it('adds up the daily caps of every rule that names the agent', () => {
+    const second: DecodedRule = { ...cappedRule, id: 2, name: 'agent-capped-again' };
+    const half: SpendingLimit = { spendingLimitStroops: '600000000', periodLedgers: 17280 };
+    const v = decide(state([ownerRule, cappedRule, second], {}, [[1, half], [2, half]]), INPUT, CEILING);
+    expect(v).toMatchObject({ ok: false, reason: 'unbounded_agent', evidence: { failedRuleId: null } });
+  });
+  it('passes two rules whose caps together stay within the ceiling', () => {
+    const second: DecodedRule = { ...cappedRule, id: 2, name: 'agent-capped-again' };
+    expect(decide(state([ownerRule, cappedRule, second], {}, [[1, DAY], [2, DAY]]), INPUT, CEILING).ok).toBe(true);
+  });
+  it('refuses a payment signed with a rule that does not name the agent', () => {
+    expect(decide(state([ownerRule, cappedRule]), { ...INPUT, ruleIds: [0] }, CEILING))
+      .toMatchObject({ ok: false, reason: 'unbounded_agent', evidence: { failedRuleId: 0 } });
+    expect(decide(state([ownerRule, cappedRule]), { ...INPUT, ruleIds: [] }, CEILING)).toMatchObject({ ok: false });
+  });
+  it('counts a policy-only rule as open to the agent', () => {
+    const open: DecodedRule = { ...unboundedRule, id: 2, signers: [], policies: [ED25519_VERIFIER] };
+    expect(decide(state([ownerRule, cappedRule, open]), INPUT, CEILING))
+      .toMatchObject({ ok: false, reason: 'unbounded_agent', evidence: { failedRuleId: 2 } });
+  });
   it('refuses when no live rule holds the agent key', () => {
     expect(decide(state([ownerRule], {}, []), INPUT, CEILING)).toMatchObject({ reason: 'unbounded_agent', evidence: { failedRuleId: null } });
   });

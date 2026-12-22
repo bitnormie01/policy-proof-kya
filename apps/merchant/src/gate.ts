@@ -11,6 +11,8 @@ import {
 import type { MerchantConfig } from './config.js';
 
 export const PAYMENT_HEADER = 'PAYMENT-SIGNATURE';
+// @x402/express 2.34.0 also settles a payment sent in this older header, so the gate must read it too.
+export const LEGACY_PAYMENT_HEADER = 'X-PAYMENT';
 
 export interface GateDeps {
   decode: (header: string) => DecodedPayment;
@@ -30,7 +32,8 @@ export function defaultGateDeps(config: Pick<MerchantConfig, 'rpcUrl' | 'ceiling
 
 export function createGate(deps: GateDeps): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    const header = req.get(PAYMENT_HEADER);
+    // Same headers and precedence as the x402 Express adapter: the gate must see what will be settled.
+    const header = req.get(PAYMENT_HEADER) || req.get(LEGACY_PAYMENT_HEADER);
     if (header === undefined || header === '') {
       next();
       return;

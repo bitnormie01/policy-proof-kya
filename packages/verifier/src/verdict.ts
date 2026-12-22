@@ -72,11 +72,19 @@ export function decide(read: ReadState, input: VerifyInput, opts: DecideOptions)
   const agent = new Set(input.agentKeys);
   const holdsAgent = (r: RuleEvidence): boolean => r.signerKeys.some((k) => agent.has(k));
   const live = rules.filter((r) => !r.expired);
-  const agentRules = live.filter(holdsAgent);
-  if (agentRules.length === 0) return refuse('unbounded_agent');
+  if (!live.some(holdsAgent)) return refuse('unbounded_agent');
+  // A policy-only rule has no signers, so any caller can spend through it, the agent included.
+  const agentRules = live.filter((r) => holdsAgent(r) || (r.signerKeys.length === 0 && r.policies.length > 0));
   for (const r of agentRules) {
     if (!isBounded(r, opts.ceilingStroops)) return refuse('unbounded_agent', r.id);
   }
+  // The rules this payment signed with are what authorise it on chain: each must be one checked above.
+  if (input.ruleIds.length === 0) return refuse('unbounded_agent');
+  const unchecked = input.ruleIds.find((id) => !agentRules.some((r) => r.id === id));
+  if (unchecked !== undefined) return refuse('unbounded_agent', unchecked);
+  // The agent chooses which of its rules pays, so their daily caps add up.
+  const total = agentRules.reduce((sum, r) => sum + (r.limit === null ? 0n : (dailyEquivalent(r.limit) ?? 0n)), 0n);
+  if (total > opts.ceilingStroops) return refuse('unbounded_agent');
 
   const owner = read.rules.some((rule) => {
     if (isExpired(rule, read.ledger) || rule.contextType !== 'Default') return false;

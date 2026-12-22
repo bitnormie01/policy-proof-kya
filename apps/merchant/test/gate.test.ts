@@ -1,7 +1,7 @@
 import express, { type Request, type Response } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PaymentDecodeError, VerifierUnavailableError, type VerifyInput } from '@ppkya/verifier';
-import { PAYMENT_HEADER, createGate, type GateDeps } from '../src/gate.js';
+import { LEGACY_PAYMENT_HEADER, PAYMENT_HEADER, createGate, type GateDeps } from '../src/gate.js';
 import { listen, type Running } from './fixtures/listen.js';
 import { PASS, PAYMENT, refusal } from './fixtures/verdicts.js';
 
@@ -63,6 +63,19 @@ describe('createGate', () => {
     const res = await fetch(url, { headers: { [PAYMENT_HEADER]: 'x' } });
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error, reason, evidence: verdict.evidence });
+  });
+
+  it('gates a payment sent in the legacy X-PAYMENT header, which x402 also settles', async () => {
+    const url = await start({ decode: () => PAYMENT, verify: async () => refusal('unbounded_agent', '403: unbounded agent') });
+    const res = await fetch(url, { headers: { [LEGACY_PAYMENT_HEADER]: 'x' } });
+    expect(res.status).toBe(403);
+  });
+
+  it('checks the same header x402 will settle when both are sent', async () => {
+    let seen: string | undefined;
+    const url = await start({ decode: (h) => { seen = h; return PAYMENT; }, verify: async () => PASS });
+    await fetch(url, { headers: { [LEGACY_PAYMENT_HEADER]: 'legacy', [PAYMENT_HEADER]: 'current' } });
+    expect(seen).toBe('current');
   });
 
   it('passes the decoded account, keys and rule ids to verify', async () => {
