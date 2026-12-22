@@ -40,13 +40,13 @@ describe('createApp', () => {
         gateDeps: { decode: () => PAYMENT, verify: async () => PASS },
         payment: stubPayment,
         log: () => undefined,
+        report: async () => ({ item: 'network-fee-report' }),
       }),
     );
     const res = await fetch(`${running.url}${PAID_PATH}`, { headers: { [PAYMENT_HEADER]: 'x' } });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { resource: { item: string; servedAt: string }; evidence: unknown };
-    expect(body.resource.item).toBe('agent-report');
-    expect(Number.isNaN(Date.parse(body.resource.servedAt))).toBe(false);
+    const body = (await res.json()) as { resource: unknown; evidence: unknown };
+    expect(body.resource).toEqual({ item: 'network-fee-report' });
     expect(body.evidence).toEqual(EVIDENCE);
   });
 

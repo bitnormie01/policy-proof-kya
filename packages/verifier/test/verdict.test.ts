@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { Keypair } from '@stellar/stellar-sdk';
 import { assessAccount, dailyEquivalent, decide, formatAmount } from '../src/verdict';
@@ -11,7 +12,13 @@ const OTHER_VERIFIER = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
 const agentKp = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 8));
 const AGENT = Uint8Array.from(agentKp.rawPublicKey());
 const AGENT_KEY = `ed25519:${Buffer.from(AGENT).toString('hex')}`;
-const PASSKEY = Uint8Array.from([0x04, ...new Array<number>(64).fill(6), 1, 2]);
+// A real P-256 point: the verifier rejects bytes that no signature could ever match.
+const passkeyPoint = (): Uint8Array => {
+  const ecdh = createECDH('prime256v1');
+  ecdh.setPrivateKey(Buffer.alloc(32, 6));
+  return Uint8Array.from(ecdh.getPublicKey());
+};
+const PASSKEY = Uint8Array.from([...passkeyPoint(), 1, 2]);
 const CEILING = { ceilingStroops: 1000000000n };
 const DAY: SpendingLimit = { spendingLimitStroops: '50000000', periodLedgers: 17280 };
 const INPUT: VerifyInput = { account: ACCOUNT, agentKeys: [AGENT_KEY], ruleIds: [1] };
@@ -188,6 +195,16 @@ describe('owner rule, asset and reasons', () => {
   });
   it('formats stroops as a decimal', () => {
     expect([formatAmount(50000000n), formatAmount(1000000n), formatAmount(1n)]).toEqual(['5', '0.1', '0.0000001']);
+  });
+});
+
+describe('passkey shape', () => {
+  it('does not count bytes that are no curve point as an owner', () => {
+    const junk: DecodedRule = {
+      ...ownerRule,
+      signers: [{ kind: 'External', verifier: WEBAUTHN_VERIFIER, keyData: Uint8Array.from([0x04, ...new Array<number>(64).fill(6)]) }],
+    };
+    expect(decide(state([junk, cappedRule]), INPUT, CEILING)).toMatchObject({ ok: false, evidence: { failedRuleId: 0 } });
   });
 });
 

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seller console — Policy-Proof KYA</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+<header>
+  <h1>Seller console</h1>
+  <p>AI agents buy from this shop on a tab: goods first, one payment later. Each item is checked against the
+  buyer's on-chain rules before it is handed over. Stellar Testnet; the currency is a test asset.</p>
+</header>
+<main>
+  <section>
+    <div class="facts" id="terms"></div>
+  </section>
+  <section>
+    <h2>Tabs</h2>
+    <p class="muted">An unsettled tab is money at risk: the buyer's owner can still revoke the agent or empty the account.</p>
+    <div class="scroll"><table><thead><tr><th>Buyer account</th><th>Items</th><th>Owed</th><th>Status</th><th></th></tr></thead>
+    <tbody id="tabs"></tbody></table></div>
+  </section>
+  <section>
+    <h2>Recent requests</h2>
+    <div class="scroll"><table><thead><tr><th>Time</th><th>Path</th><th>Answer</th><th>Why</th><th>Buyer</th></tr></thead>
+    <tbody id="log"></tbody></table></div>
+  </section>
+  <section>
+    <h2>Check a buyer's account</h2>
+    <form class="row" id="check">
+      <input class="wide" id="account" placeholder="Smart-account address (C…)" autocomplete="off">
+      <button class="primary">Check</button>
+    </form>
+    <form class="row" id="enroll" hidden>
+      <input class="wide" id="createdBy" placeholder="Hash of the transaction that created the account" autocomplete="off">
+      <button>Enrol this account</button> <span class="muted" id="enrolled"></span>
+    </form>
+    <div id="result"></div>
+  </section>
+</main>
+<script type="module">
+import { amount, el, link, renderVerdict } from '/ui/rules.js';
+const $ = (id) => document.getElementById(id);
+const shop = await (await fetch('/api/shop')).json();
+const label = shop.assetLabel;
+const fact = (name, value) => el('div', {}, el('span', { className: 'muted', textContent: name }), el('b', { textContent: value }));
+$('terms').replaceChildren(
+  fact('Price per report', `${amount(shop.priceStroops)} ${label}`),
+  fact('Lends per account at most', `${amount(shop.tabLimitStroops)} ${label}`),
+  fact('Serves agents capped at', `${amount(shop.ceilingStroops)} ${label} a day or less`),
+  el('div', {}, el('span', { className: 'muted', textContent: 'Paid to' }), el('br'), link('account', shop.payTo)));
+
+async function check(account) {
+  $('account').value = account;
+  $('result').textContent = 'Reading the chain…';
+  const res = await fetch(`/api/check?account=${encodeURIComponent(account)}`);
+  const body = await res.json();
+  $('enroll').hidden = !res.ok || body.enrolled;
+  if (!res.ok) $('result').textContent = body.error;
+  else renderVerdict($('result'), body, { label });
+}
+$('enroll').onsubmit = async (event) => {
+  event.preventDefault();
+  $('enrolled').textContent = 'Reading the account’s history…';
+  const res = await fetch('/api/enroll', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ account: $('account').value.trim(), createdBy: $('createdBy').value.trim() }),
+  });
+  $('enrolled').textContent = res.ok ? '' : (await res.json()).error;
+  if (res.ok) check($('account').value.trim());
+};
+$('check').onsubmit = (event) => {
+  event.preventDefault();
+  check($('account').value.trim());
+};
+
+const buyer = (account) => account === null ? el('span', { className: 'muted', textContent: '—' })
+  : el('button', { textContent: `${account.slice(0, 6)}…${account.slice(-4)}`, title: `Check ${account}`, onclick: () => check(account) });
+// The facilitator answers with a code; the common one means the dry run on chain failed.
+const why = (error) => error.includes('simulation_failed')
+  ? 'The chain no longer accepts the authorisation: the rule was revoked, or the funds or the cap are gone.' : error;
+const STATUS = { open: ['warn', 'Owed'], collected: ['good', 'Collected'], unpaid: ['bad', 'Could not collect'] };
+
+let seen = '';
+async function refresh() {
+  try {
+    const text = await (await fetch('/api/activity')).text();
+    if (text !== seen) {
+      seen = text;
+      const { tabs, decisions } = JSON.parse(text);
+      $('tabs').replaceChildren(...tabs.map((tab) => {
+        const [tone, word] = STATUS[tab.status];
+        const collect = tab.status === 'collected' ? link('tx', tab.transaction) : el('button', {
+          textContent: 'Collect now', onclick: async (event) => {
+            event.target.disabled = true;
+            event.target.textContent = 'Submitting…';
+            await fetch('/api/collect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ account: tab.account }) });
+            seen = '';
+          },
+        });
+        return el('tr', {}, el('td', {}, buyer(tab.account)), el('td', { textContent: String(tab.items) }),
+          el('td', { textContent: `${amount(tab.outstanding)} ${label}` }),
+          el('td', {}, el('span', { className: `badge ${tone}`, textContent: word }),
+            tab.error === undefined ? null : el('div', { className: 'muted', textContent: why(tab.error), title: tab.error })),
+          el('td', {}, collect));
+      }));
+      $('log').replaceChildren(...decisions.map((d) => el('tr', {},
+        el('td', { textContent: new Date(d.time).toLocaleTimeString() }), el('td', { textContent: d.path }),
+        el('td', {}, el('span', {
+          className: `badge ${d.status === 200 ? 'good' : d.status === 402 && d.reason === null ? 'plain' : 'bad'}`,
+          textContent: d.status === 200 ? '200 served' : d.status === 402 && d.reason === null ? '402 price quoted' : `${d.status} ${d.reason ?? ''}`,
+        })),
+        el('td', { className: 'muted', textContent: d.detail ?? '' }), el('td', {}, buyer(d.payer)))));
+    }
+  } catch {
+    // The demo process has stopped; keep what is on screen.
+  }
+  setTimeout(refresh, 1500);
+}
+refresh();
+</script>
+</body>
+</html>

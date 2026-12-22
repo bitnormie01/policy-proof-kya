@@ -10,12 +10,15 @@
   "scripts": {
     "test": "vitest run",
     "test:testnet": "vitest run --config vitest.testnet.config.ts",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/checker/tsconfig.json",
+    "build:checker": "node apps/checker/build.mjs",
     "lint": "eslint .",
+    "demo": "node --import tsx apps/demo/src/main.ts",
+    "demo:auto": "node --import tsx apps/demo/src/main.ts --auto",
+    "verify:evidence": "node --import tsx apps/demo/src/evidence.ts",
     "merchant": "node --import tsx --env-file-if-exists=apps/merchant/.env apps/merchant/src/main.ts",
     "facilitator": "node --import tsx --env-file-if-exists=apps/merchant/.env apps/merchant/src/facilitator-main.ts",
-    "demo": "node --import tsx apps/demo/src/main.ts",
-    "verify:evidence": "node --import tsx apps/demo/src/evidence.ts"
+    "agent:mcp": "node --import tsx apps/agent/src/mcp.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

@@ -15,6 +15,6 @@ describe('constants', () => {
     expect(NETWORK).toBe('stellar:testnet');
     expect(NETWORK_PASSPHRASE).toBe('Test SDF Network ; September 2015');
     expect(DEFAULT_CEILING_STROOPS).toBe(1000000000n);
-    expect(MAX_RULE_IDS).toBe(256);
+    expect(MAX_RULE_IDS).toBe(128);
   });
 });

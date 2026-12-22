@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Owner console — Policy-Proof KYA</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+<header>
+  <h1>Owner console</h1>
+  <p>Your passkey runs a smart account on Stellar Testnet. Decide what your AI agent may spend from it, and
+  take that back whenever you want.</p>
+</header>
+<main>
+  <section id="start" hidden>
+    <h2>1. Create your account</h2>
+    <p>A passkey in this browser becomes the only administrator of a new smart account, funded with a test
+    asset that has no value.</p>
+    <button class="primary" id="register">Create passkey and account</button>
+  </section>
+  <section id="grant" hidden>
+    <h2>Let an agent spend, up to a daily cap</h2>
+    <form class="row" id="add">
+      <input class="wide" id="agentKey" placeholder="Agent's public key (G…)" autocomplete="off">
+      <input id="cap" size="6" value="5" aria-label="Daily cap"> <span id="capLabel"></span>
+      <button class="primary">Approve with passkey</button>
+    </form>
+    <p class="row"><button id="unlimited">Also add a spare key with no limit</button>
+    <span class="muted">Sellers that check the account will refuse it, even though your agent's own key stays capped.</span></p>
+  </section>
+  <section id="account" hidden>
+    <h2>Your account <span id="address"></span></h2>
+    <p class="muted">A shop enrols it once, using the transaction that created it: <span id="createdBy"></span></p>
+    <div id="result"></div>
+  </section>
+  <p id="status" role="status" class="muted">Loading…</p>
+</main>
+<script type="module">
+import { amount, el, link, renderVerdict, toStroops } from '/ui/rules.js';
+const $ = (id) => document.getElementById(id);
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const raw = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+let state;
+
+const say = (text, tone = 'muted') => {
+  $('status').className = tone;
+  $('status').textContent = text;
+};
+
+async function post(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const answer = await res.json();
+  if (!res.ok) throw new Error(answer.error);
+  return answer;
+}
+
+async function busy(message, work) {
+  const buttons = () => document.querySelectorAll('button');
+  buttons().forEach((b) => { b.disabled = true; });
+  say(message);
+  try {
+    const done = await work();
+    await load();
+    say(done ?? '');
+  } catch (err) {
+    say(`Not done: ${err.message}`, 'bad verdict');
+  } finally {
+    buttons().forEach((b) => { b.disabled = false; });
+  }
+}
+
+/** One change to the account: the server builds it, the passkey signs it, the server submits it. */
+const approve = (action) => busy('Preparing the change…', async () => {
+  const { id, challenge } = await post('/api/actions', action);
+  say('Waiting for your passkey…');
+  const assertion = await navigator.credentials.get({ publicKey: {
+    challenge: raw(challenge), allowCredentials: [{ type: 'public-key', id: raw(state.credentialId) }],
+    userVerification: 'required', timeout: 120000,
+  } });
+  say('Submitting to Testnet…');
+  const { hash } = await post(`/api/actions/${id}`, {
+    authenticatorData: b64(assertion.response.authenticatorData),
+    clientDataJSON: b64(assertion.response.clientDataJSON),
+    signature: b64(assertion.response.signature),
+  });
+  return `Done: transaction ${hash.slice(0, 8)}… is on Testnet.`;
+});
+
+$('register').onclick = () => busy('Waiting for your passkey…', async () => {
+  const credential = await navigator.credentials.create({ publicKey: {
+    rp: { name: 'Policy-Proof KYA demo' },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `demo-owner ${new Date().toISOString().slice(0, 16)}`, displayName: 'Demo account owner' },
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+    authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' },
+    timeout: 120000,
+  } });
+  say('Creating the account on Testnet… (about 15 seconds)');
+  await post('/api/register', { credentialId: b64(credential.rawId), publicKey: b64(credential.response.getPublicKey()) });
+  return 'Account created.';
+});
+
+$('add').onsubmit = (event) => {
+  event.preventDefault();
+  const capStroops = toStroops($('cap').value);
+  if (capStroops === null) return say('Give a cap above zero.', 'bad verdict');
+  approve({ type: 'add_agent', agentKey: $('agentKey').value.trim(), capStroops });
+};
+
+// The server makes a throwaway key that nobody keeps: enough to show what a seller does about it.
+$('unlimited').onclick = () => approve({ type: 'add_unlimited' });
+
+const actions = (rule) => {
+  if (rule.id === 0) return [];
+  const change = rule.status !== 'capped' ? null : el('button', { textContent: 'Change cap', onclick: () => {
+    const typed = prompt(`New daily cap in ${state.assetLabel}`, amount(rule.dailyStroops));
+    if (typed === null) return;
+    const capStroops = toStroops(typed);
+    if (capStroops === null) return say('Give a cap above zero.', 'bad verdict');
+    approve({ type: 'set_cap', ruleId: rule.id, capStroops });
+  } });
+  return [change, el('button', { className: 'danger', textContent: 'Revoke', onclick: () => approve({ type: 'revoke', ruleId: rule.id }) })];
+};
+
+async function load() {
+  state = await (await fetch('/api/state')).json();
+  const ready = state.account !== null;
+  $('start').hidden = ready;
+  $('grant').hidden = !ready;
+  $('account').hidden = !ready;
+  $('capLabel').textContent = `${state.assetLabel} a day`;
+  if ($('agentKey').value === '' && state.agentKey !== null) $('agentKey').value = state.agentKey;
+  if (!ready) return;
+  $('address').replaceChildren(link('contract', state.account));
+  if (state.createdBy !== null) $('createdBy').replaceChildren(link('tx', state.createdBy));
+  renderVerdict($('result'), state.check, {
+    label: state.assetLabel, actions, agentKey: state.agentKey === null ? undefined : ed25519Hex(state.agentKey),
+  });
+}
+
+// A G… address is base32 of a version byte, the 32-byte key and a checksum.
+function ed25519Hex(address) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const char of address) bits += alphabet.indexOf(char).toString(2).padStart(5, '0');
+  let hex = '';
+  for (let i = 8; i < 8 + 256; i += 8) hex += parseInt(bits.slice(i, i + 8), 2).toString(16).padStart(2, '0');
+  return `ed25519:${hex}`;
+}
+
+await load();
+say(state.account === null ? '' : 'Ready.');
+// An agent or a seller may change what is shown here; keep it current while nothing is being approved.
+setInterval(() => { if (!document.querySelector('button:disabled')) load().catch(() => {}); }, 8000);
+</script>
+</body>
+</html>

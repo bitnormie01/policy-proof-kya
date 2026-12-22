@@ -1,0 +1,37 @@
+:root {
+  color-scheme: light;
+  --ink: #16202a; --muted: #5b6875; --line: #dde3ea; --ground: #f5f7f9; --card: #fff; --accent: #1a56db;
+  --good: #146c2e; --good-bg: #e6f4ea; --bad: #b3261e; --bad-bg: #fdecea; --warn: #8a5300; --warn-bg: #fff4e0;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+header { background: var(--card); border-bottom: 1px solid var(--line); padding: 1rem 1.5rem; }
+header h1 { margin: 0; font-size: 1.25rem; }
+header p { margin: .2rem 0 0; color: var(--muted); }
+main { max-width: 70rem; margin: 0 auto; padding: 1rem 1.5rem 3rem; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.25rem; margin-top: 1rem; }
+h2 { margin: 0 0 .6rem; font-size: 1.05rem; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; vertical-align: top; padding: .5rem .6rem; border-top: 1px solid var(--line); }
+th { border-top: 0; color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; }
+code { font: .85em ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+input, button { font: inherit; border-radius: 7px; border: 1px solid #c4ced8; padding: .45rem .7rem; }
+input { background: #fff; min-width: 0; }
+input.wide { width: min(36rem, 100%); }
+button { background: var(--card); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--bad); border-color: #e4a9a5; }
+button:disabled { cursor: default; opacity: .5; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+[hidden] { display: none !important; }
+.muted { color: var(--muted); }
+.badge { display: inline-block; border-radius: 99px; padding: .05rem .55rem; font-weight: 600; font-size: .8rem; white-space: nowrap; }
+.good { color: var(--good); background: var(--good-bg); }
+.bad { color: var(--bad); background: var(--bad-bg); }
+.warn { color: var(--warn); background: var(--warn-bg); }
+.plain { color: var(--muted); background: var(--ground); }
+.verdict { border-radius: 8px; padding: .7rem .9rem; margin: .8rem 0; font-weight: 600; }
+.verdict span { display: block; font-weight: 400; overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; gap: 1.5rem; margin: .5rem 0 1rem; }
+.facts b { display: block; font-size: 1.15rem; }
+.scroll { overflow-x: auto; }

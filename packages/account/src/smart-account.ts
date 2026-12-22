@@ -1,6 +1,6 @@
 // Encoding for the OpenZeppelin stellar-accounts v0.8.0 smart account: signers, context rules and
 // the signatures its __check_auth expects. Pure functions, no network.
-import { createHash, createPublicKey } from 'node:crypto';
+import { createPublicKey } from 'node:crypto';
 import { Address, buildAuthorizationEntryPreimage, hash, xdr, type Keypair } from '@stellar/stellar-sdk';
 import {
   ED25519_VERIFIER, LEDGERS_PER_DAY, NETWORK_PASSPHRASE, SPENDING_LIMIT_POLICY, WEBAUTHN_VERIFIER, XLM_SAC,
@@ -37,14 +37,14 @@ export function accountConstructorArgs(signer: Signer): xdr.ScVal[] {
   return [vec([signerScVal(signer)]), map([])];
 }
 
-/** add_context_rule arguments: let `signer` move XLM only, up to `limitStroops` per rolling day. */
-export function cappedRuleArgs(name: string, signer: Signer, limitStroops: bigint): xdr.ScVal[] {
+/** add_context_rule arguments: let `signer` transfer one token only, up to `limitStroops` per rolling day. */
+export function cappedRuleArgs(name: string, signer: Signer, limitStroops: bigint, asset: string = XLM_SAC): xdr.ScVal[] {
   const limit = map([
     [symbol('period_ledgers'), u32(LEDGERS_PER_DAY)],
     [symbol('spending_limit'), xdr.ScVal.scvI128(new xdr.Int128Parts({ hi: 0n, lo: limitStroops }))],
   ]);
   return [
-    vec([symbol('CallContract'), address(XLM_SAC)]),
+    vec([symbol('CallContract'), address(asset)]),
     xdr.ScVal.scvString(name),
     xdr.ScVal.scvVoid(),
     vec([signerScVal(signer)]),
@@ -57,6 +57,24 @@ function addressCredentials(entry: xdr.SorobanAuthorizationEntry): xdr.SorobanAd
   if (c.type === 'sorobanCredentialsAddress') return c.address;
   if (c.type === 'sorobanCredentialsAddressV2') return c.addressV2;
   throw new Error(`unexpected credential type ${c.type}`);
+}
+
+function rebuild(
+  entry: xdr.SorobanAuthorizationEntry, next: xdr.SorobanAddressCredentials,
+): xdr.SorobanAuthorizationEntry {
+  const credentials = entry.credentials.type === 'sorobanCredentialsAddressV2'
+    ? xdr.SorobanCredentials.sorobanCredentialsAddressV2(next)
+    : xdr.SorobanCredentials.sorobanCredentialsAddress(next);
+  return new xdr.SorobanAuthorizationEntry({ credentials, rootInvocation: entry.rootInvocation });
+}
+
+/** The same entry under a nonce of the signer's choosing. */
+export function withNonce(entry: xdr.SorobanAuthorizationEntry, nonce: bigint): xdr.SorobanAuthorizationEntry {
+  const current = addressCredentials(entry);
+  return rebuild(entry, new xdr.SorobanAddressCredentials({
+    address: current.address, nonce, signatureExpirationLedger: current.signatureExpirationLedger,
+    signature: current.signature,
+  }));
 }
 
 /** Address of the account this auth entry is for, or null when the transaction source authorises it. */
@@ -91,10 +109,7 @@ export function signedEntry(
       [symbol('signers'), map([[signerScVal(signer), bytes(signature)]])],
     ]),
   });
-  const credentials = entry.credentials.type === 'sorobanCredentialsAddressV2'
-    ? xdr.SorobanCredentials.sorobanCredentialsAddressV2(next)
-    : xdr.SorobanCredentials.sorobanCredentialsAddress(next);
-  return new xdr.SorobanAuthorizationEntry({ credentials, rootInvocation: entry.rootInvocation });
+  return rebuild(entry, next);
 }
 
 const P256_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
@@ -127,7 +142,7 @@ export function passkeySignature(assertion: Assertion): Buffer {
   ]).toXdr());
 }
 
-/** A random 32-byte salt for a new account. */
-export function freshSalt(seed: string): Buffer {
-  return createHash('sha256').update(`${seed}:${Date.now()}:${Math.random()}`).digest();
+/** add_context_rule arguments for a rule with no limit at all. The demo uses it to show a seller refusing one. */
+export function unlimitedRuleArgs(name: string, signer: Signer): xdr.ScVal[] {
+  return [vec([symbol('Default')]), xdr.ScVal.scvString(name), xdr.ScVal.scvVoid(), vec([signerScVal(signer)]), map([])];
 }

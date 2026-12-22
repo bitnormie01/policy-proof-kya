@@ -1,14 +1,18 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import {
+  DEFAULT_CEILING_STROOPS,
   PaymentDecodeError,
   VerifierUnavailableError,
   decodePayment,
+  refuseHistory,
+  unreadEvidence,
   verifyPayer,
   type DecodedPayment,
   type Verdict,
   type VerifyInput,
 } from '@ppkya/verifier';
 import type { MerchantConfig } from './config.js';
+import { NOT_ENROLLED, type HistoryBook } from './history.js';
 
 export const PAYMENT_HEADER = 'PAYMENT-SIGNATURE';
 // @x402/express 2.34.0 also settles a payment sent in this older header, so the gate must read it too.
@@ -19,15 +23,26 @@ export interface GateDeps {
   verify: (input: VerifyInput) => Promise<Verdict>;
 }
 
-export function defaultGateDeps(config: Pick<MerchantConfig, 'rpcUrl' | 'ceilingStroops' | 'asset'>): GateDeps {
+/** The account's rules now, and its history since it was created, must both hold up. */
+export function defaultGateDeps(
+  config: Pick<MerchantConfig, 'rpcUrl' | 'ceilingStroops' | 'asset'>, history: HistoryBook,
+): GateDeps {
+  const opts = {
+    ceilingStroops: config.ceilingStroops ?? DEFAULT_CEILING_STROOPS,
+    ...(config.rpcUrl === undefined ? {} : { rpcUrl: config.rpcUrl }),
+    ...(config.asset === undefined ? {} : { asset: config.asset }),
+  };
   return {
     decode: decodePayment,
-    verify: (input) =>
-      verifyPayer(input, {
-        ...(config.rpcUrl === undefined ? {} : { rpcUrl: config.rpcUrl }),
-        ...(config.ceilingStroops === undefined ? {} : { ceilingStroops: config.ceilingStroops }),
-        ...(config.asset === undefined ? {} : { asset: config.asset }),
-      }),
+    async verify(input) {
+      // Refused before any rule is read, so a made-up payment cannot make the shop do much work.
+      if (!history.knows(input.account)) return refuseHistory(unreadEvidence(input, opts), NOT_ENROLLED);
+      const verdict = await verifyPayer(input, opts);
+      if (!verdict.ok) return verdict;
+      // Followed at least as far as the ledger the rules were read at.
+      const followed = await history.check(input.account, verdict.evidence.ledger);
+      return followed.ok ? verdict : refuseHistory(verdict.evidence, followed.detail);
+    },
   };
 }
 
@@ -70,6 +85,7 @@ export function createGate(deps: GateDeps): RequestHandler {
     }
     if (!verdict.ok) {
       res.locals.reason = verdict.reason;
+      res.locals.detail = verdict.detail;
       res.status(403).json({
         error: verdict.error, reason: verdict.reason, detail: verdict.detail, evidence: verdict.evidence,
       });

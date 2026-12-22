@@ -1,7 +1,11 @@
 import { loadConfig } from './config.js';
-import { createApp } from './server.js';
+import { createShop } from './server.js';
 
 const config = loadConfig();
-createApp(config).listen(config.port, () => {
-  console.log(`merchant listening on http://localhost:${config.port}`);
+const { app, maintain } = createShop(config);
+app.listen(config.port, () => {
+  console.log(`seller listening on http://localhost:${config.port}`);
 });
+setInterval(() => {
+  maintain().catch((err: unknown) => console.error('upkeep failed:', err));
+}, 30_000).unref();

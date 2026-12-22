@@ -1,49 +1,95 @@
 {
   "network": "stellar:testnet",
-  "ranAt": "2026-12-22T12:42:58.307Z",
-  "contracts": {
-    "cappedAccount": "CD5GFIYGUZLDEQGEWH2XG6WEJVQB3SVV2YRSCMQBRLM6WFBBCMJWTOKN",
-    "uncappedAccount": "CABLRKGKKXGVHEHY5SAGCXENW3HJ4Z7UYE5HXBT4VTX3FKQ73O7ELJ2Q"
+  "ranAt": "2026-12-22T20:23:13.336Z",
+  "ownerSigning": "software passkey (unattended run)",
+  "asset": {
+    "code": "TESTUSD",
+    "contract": "CA7LIE4JAFMP757VYX37J3DDBFT2TJGYMI7VSOA5Z732XUTU2A2CL2RC",
+    "note": "a test asset issued by this run; no value"
   },
-  "merchant": "GBLFDUWC7MCYLZ6RFMB5P3XC4IVSVLVKBIHQLZDC5OY7DPGDTFO6PSGC",
-  "agents": {
-    "capped": {
-      "publicKey": "GAZMWSO7UUL473U27G6C3A6DPIZV22ALYBWFB7MNKY5PJY22CBUZGQJQ",
-      "ruleId": 1
-    },
-    "uncapped": {
-      "publicKey": "GA56MSQCSUAQQ4CCNLQLZGYNGI3ZHEPJ3MHRFUX5VS6WIDLP5I2R7SGO",
-      "ruleId": 0
-    }
+  "merchant": "GC2MKPF377ORVDFXTE7FD6KNVJLGOFQBMVHC2GD5AWRDEAUXVDA4QAAU",
+  "agentKey": "GDTZNWZIT62TMBVEXIMS73QGTCIIW5WYO7TG6QWH5EJPRGXF22ZC4T5K",
+  "allowanceSpender": "GDKM6TF6KKP3OVROUAPAT6JIELHZQY3FDH2BIFI5NBAMGLOLXOCCMEF7",
+  "contracts": {
+    "ownerAccount": "CA3AMBPFQFNADPCRHAX6P4LK3ARXQCQLIB7H5QR4DJX64LTKOGS6Z3HG",
+    "spareKeyAccount": "CBAYUYV22AIZMB6YAVVNWTMSPTGT2UUEGXLU35AT36UHWW53OPRGVICX",
+    "soleKeyAccount": "CAAWXZOAQUXXPTH7UIRVYPBTL7CZLCWOTJHD2RUDCTTTITTL36OIR4W4",
+    "cappedAccount": "CC5SJU45ROGWV64WW7AFEHW45F2S2YQAG5MI6ONYLK23D6PRQCIUIBFO",
+    "allowanceAccount": "CAWVB4LHA6VFWT3VR5QUXIGXEKKVDNLNNXMZHRWRSR5MM7WTH6JARA4Z"
   },
   "transactions": {
-    "deploy_cappedAccount": "41e6286f6a82d63b3560f1c3e1b94cf87b7310a3987080fc689c1506a2203d77",
-    "fund_cappedAccount": "9d10da2435f7d05efaf4a1cceafe3a17988122c8c4e0797f55b2627bb57cc4be",
-    "deploy_uncappedAccount": "55141aa2ae156918d28e6b08234cca18e5a8502e15ed7f4b8e031f875dd0a9e7",
-    "fund_uncappedAccount": "04e149dbb778709f97acbe77e1b6f8b0f69eb5208a6b5d38c84d973a9101fc0d",
-    "approveCap": "baae50ff2b88705bba444d535578c2ff987c10a1eef991d5676e6e65ed23aea1",
-    "settlement": "dcf674e7bf66ac40da2a1e31750e9aa3874e1494bae46cfd65848970661f0af9"
+    "owner_create_account": "06b330632128dcd6cf289c968f175803132c9fb0f6c6dc2cd08e8e809210f46c",
+    "owner_fund_account": "d079e37f7b0ae2e1d68b76f9c9824e5e8ac2cc28155ed8964ae00924be3030f1",
+    "owner_add_agent": "e0de14113401b65b66bca19fb1943e8fb51f70b40efde49d187c96ba85c1f804",
+    "settlement": "192cb3e67287e3d0c47cb052aed2a89226cc77c4f1e18eff6d9396289b3e643e",
+    "owner_revoke": "62a17b5a9990611b17f5fdb05959ba03b5bb4e0f302bc1d97512775d1ed5c4a1",
+    "trap_deploy": "12c25c41164aef04e305f7a992b05a78cf5dfe25bff5dcd19acf657fd74b1f11",
+    "trap_fund": "eb1eada6711d4ac01fb6e482962a669cf1c370a9e26e42f198f3139089c9fef1",
+    "trap_cap": "a785f59cf91cc20d02f0cbbcfc819da7ef059c35fdc04e0f388bff55e53286e0",
+    "trap_spareKey": "9f603fc73d3f3f5b36f7b1df357d402fe1fb40bfee0b512e1c854c919aa46529",
+    "sole_deploy": "0455f3ec500cb8d48c7998e68396ccee7422aee160ac7af29b7f5626735973c5",
+    "sole_fund": "714da437642f8790d83b38731fc8da92919fd1354326b261edeeae0279da24ee",
+    "control_deploy": "3718fda664a678a982d5344dbab82b35bd1578b028131e6e55fd8cd16d4ee72e",
+    "control_fund": "5eeded5372838f20c63f3406729501a7d7c829845d304ccc611ead55243099a5",
+    "control_cap": "5bf372da89f9f385ecc2df024e1e1e539918a5216042aa2e29ad17cb0d1094ae",
+    "leftover_deploy": "15a3b3c217f5e5c2899814a37a8b27be519102acdc52182c07ba54fcaf03754d",
+    "leftover_fund": "5d40eb5ba64ab8badcaa614e4528162030d172f19512ca748f7e7be5ecaa8141",
+    "leftover_cap": "ca9c704087bb6131fb9d0d763e79be68c46b552efa24e04d92206046b4cd0510",
+    "leftover_spareKey": "200c8ac1a558461e4f09cc182f2900d88838998cca280d0a6d9e2bdf5c2d115a",
+    "leftover_approve": "e286e9420af3a8a829381bc2fe03d89e284875a3cb073e1470051dc56d47db01",
+    "leftover_revokeSpare": "aee3182de7d6cca8d2f4a30f31407bcca10f8e24c0c60d9f9695398339f0c1f4"
   },
   "checks": [
     {
       "ok": true,
-      "text": "Capped agent: HTTP 200, merchant received 1000000 stroops, transaction SUCCESS"
+      "text": "The shop accepts the owner's account: every rule capped or passkey-only"
     },
     {
       "ok": true,
-      "text": "Uncapped agent: the facilitator calls its payment valid=true, the merchant answers 403 unbounded_agent"
+      "text": "Three reports handed over, 0.3 TESTUSD owed, nothing moved on chain yet"
     },
     {
       "ok": true,
-      "text": "Uncapped agent retries with X-PAYMENT: 403 unbounded_agent, nothing moved"
+      "text": "One transaction paid for all three: the seller now holds 0.3 TESTUSD",
+      "tx": "192cb3e67287e3d0c47cb052aed2a89226cc77c4f1e18eff6d9396289b3e643e"
     },
     {
       "ok": true,
-      "text": "Capped agent at a merchant with a 1 XLM ceiling: 403 unbounded_agent"
+      "text": "The seller tries to collect the first authorisation as well: refused (same nonce), still 0.3"
     },
     {
       "ok": true,
-      "text": "Capped agent tries to move 6 XLM past its cap: the chain rejects it with Error(Contract, #3221)"
+      "text": "Moving 10 TESTUSD past the 5 a day cap: the chain itself refuses with Error(Contract, #3221)"
+    },
+    {
+      "ok": true,
+      "text": "The chain would let that second key move 50 TESTUSD, ten times the cap"
+    },
+    {
+      "ok": true,
+      "text": "The shop refuses the capped key too: 403 unbounded_agent. Rule 2 \"spare key\": No limit: these keys can do anything the account can, including changing its rules."
+    },
+    {
+      "ok": true,
+      "text": "Spare key removed again, but it left an allowance behind: 403 unproven_history",
+      "tx": "e286e9420af3a8a829381bc2fe03d89e284875a3cb073e1470051dc56d47db01"
+    },
+    {
+      "ok": true,
+      "text": "x402 calls its payment valid=true; the shop answers 403 unbounded_agent, nothing moves"
+    },
+    {
+      "ok": true,
+      "text": "One more report on a new tab: 0.1 TESTUSD owed"
+    },
+    {
+      "ok": true,
+      "text": "After the revoke the agent’s key authorises nothing (no_rule) and the shop sees no_agent_rule",
+      "tx": "62a17b5a9990611b17f5fdb05959ba03b5bb4e0f302bc1d97512775d1ed5c4a1"
+    },
+    {
+      "ok": true,
+      "text": "The seller’s risk is real: the 0.1 owed at the revoke can no longer be collected"
     }
   ]
 }

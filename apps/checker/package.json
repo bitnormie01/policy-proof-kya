@@ -1,0 +1,14 @@
+{
+  "name": "@ppkya/checker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ppkya/verifier": "workspace:*",
+    "@stellar/stellar-sdk": "17.4.0",
+    "buffer": "6.0.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

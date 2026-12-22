@@ -1,16 +1,16 @@
 // `pnpm verify:evidence`: re-check a recorded demo run from public Testnet data. No keys, no passkey.
 import { readFileSync } from 'node:fs';
-import { StrKey } from '@stellar/stellar-sdk';
-import { verifyPayer } from '@ppkya/verifier';
+import { createHistorySource, inspectAccount, openHistory } from '@ppkya/verifier';
 
 const HORIZON_URL = 'https://horizon-testnet.stellar.org';
-const XLM = 10_000_000n;
+const UNIT = 10_000_000n;
 
 interface Run {
   ranAt: string;
-  contracts: { cappedAccount: string; uncappedAccount: string };
-  agents: { capped: { publicKey: string; ruleId: number }; uncapped: { publicKey: string; ruleId: number } };
+  asset: { code: string; contract: string };
   merchant: string;
+  contracts: Record<'ownerAccount' | 'spareKeyAccount' | 'soleKeyAccount' | 'cappedAccount' | 'allowanceAccount', string>;
+  allowanceSpender: string;
   transactions: Record<string, string>;
 }
 
@@ -26,7 +26,7 @@ async function horizon<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-interface Change { from?: string; to?: string; amount?: string }
+interface Change { from?: string; to?: string; amount?: string; asset_code?: string }
 
 async function main(): Promise<void> {
   const path = process.argv[2] ?? 'docs/evidence/testnet-run.json';
@@ -42,21 +42,39 @@ async function main(): Promise<void> {
     `/transactions/${run.transactions.settlement}/operations`,
   );
   const changes = ops._embedded.records.flatMap((r) => r.asset_balance_changes ?? []);
-  check(changes.some((c) => c.from === run.contracts.cappedAccount && c.to === run.merchant && c.amount === '0.1000000'),
-    'the settlement moved 0.1 XLM from the capped account to the merchant');
+  check(changes.some((c) => c.from === run.contracts.ownerAccount && c.to === run.merchant
+    && c.amount === '0.3000000' && c.asset_code === run.asset.code),
+  `the settlement moved 0.3 ${run.asset.code} (a test asset) from the owner's account to the shop, in one transaction`);
 
-  async function verdict(account: string, agent: { publicKey: string; ruleId: number }, ceiling: bigint) {
-    const key = `ed25519:${Buffer.from(StrKey.decodeEd25519PublicKey(agent.publicKey)).toString('hex')}`;
-    const v = await verifyPayer({ account, agentKeys: [key], ruleIds: [agent.ruleId] }, { ceilingStroops: ceiling, timeoutMs: 15000 });
+  const asset = run.asset.contract;
+  const verdict = async (account: string): Promise<string> => {
+    const v = await inspectAccount(account, { asset, ceilingStroops: 5n * UNIT, timeoutMs: 20_000 });
     return v.ok ? 'served' : v.reason;
+  };
+  const expect = async (account: string, wanted: string, text: string): Promise<void> => {
+    const got = await verdict(account);
+    check(got === wanted, `${text} ${account}: ${got}`);
+  };
+  await expect(run.contracts.cappedAccount, 'served', 'capped account');
+  await expect(run.contracts.spareKeyAccount, 'unbounded_agent', 'account with a hidden unlimited key');
+  await expect(run.contracts.soleKeyAccount, 'unbounded_agent', 'account where the agent holds the only key');
+  await expect(run.contracts.ownerAccount, 'no_agent_rule', 'owner’s account after the revoke');
+  await expect(run.contracts.allowanceAccount, 'served', 'allowance account, judged by its rules alone,');
+
+  const source = createHistorySource();
+  const allowance = await source.allowance(asset, run.contracts.allowanceAccount, run.allowanceSpender);
+  check(allowance > 0n, `…but ${run.allowanceSpender} can still take ${allowance / UNIT} ${run.asset.code} from it`);
+
+  // Events are only kept for about a week, so the history checks can be repeated for that long.
+  const creation = run.transactions.control_deploy;
+  if (creation !== undefined) {
+    const history = await openHistory(source, run.contracts.cappedAccount, asset, creation);
+    if (!history.ok && history.detail.includes('older than')) {
+      console.log('SKIP  history of the capped account: this run is older than the events RPC keeps');
+    } else {
+      check(history.ok, `the capped account's history is clean${history.ok ? '' : `: ${history.detail}`}`);
+    }
   }
-  const { cappedAccount, uncappedAccount } = run.contracts;
-  const capped = await verdict(cappedAccount, run.agents.capped, 5n * XLM);
-  check(capped === 'served', `capped account ${cappedAccount} at a 5 XLM ceiling: ${capped}`);
-  const strict = await verdict(cappedAccount, run.agents.capped, 1n * XLM);
-  check(strict === 'unbounded_agent', `the same account at a 1 XLM ceiling: ${strict}`);
-  const uncapped = await verdict(uncappedAccount, run.agents.uncapped, 5n * XLM);
-  check(uncapped === 'unbounded_agent', `uncapped account ${uncappedAccount}: ${uncapped}`);
 
   console.log(failed === 0 ? '\nAll checks passed.' : `\n${failed} check(s) failed.`);
   process.exitCode = failed === 0 ? 0 : 1;

@@ -1,4 +1,5 @@
 import { Address, Networks, StrKey, Transaction, TransactionBuilder, scValToNative, xdr } from '@stellar/stellar-sdk';
+import { ED25519_VERIFIER, WEBAUTHN_VERIFIER } from './constants';
 import { PaymentDecodeError } from './errors';
 import { signerFromScVal, signerKey } from './keys';
 import type { DecodedPayment } from './types';
@@ -26,7 +27,31 @@ function readTransaction(header: string): Transaction {
     return fail('transaction XDR does not parse');
   }
   if (!(tx instanceof Transaction)) return fail('fee bump transactions are not accepted');
+  // The facilitator copies these into what it submits, so a buyer could use one to make collection fail later.
+  const bounds = tx.ledgerBounds;
+  if ((bounds !== undefined && (bounds.minLedger > 0 || bounds.maxLedger > 0)) || tx.minAccountSequence !== undefined
+    || Number(tx.minAccountSequenceAge ?? 0) > 0 || (tx.minAccountSequenceLedgerGap ?? 0) > 0
+    || (tx.extraSigners?.length ?? 0) > 0) {
+    return fail('transaction preconditions are not accepted');
+  }
   return tx;
+}
+
+/**
+ * The key's identity, for the two verifiers this project knows. Any other kind of signer is code that may say
+ * yes to the dry run and no at settlement.
+ */
+function dependableKey(val: xdr.ScVal): string {
+  let signer: ReturnType<typeof signerFromScVal>;
+  try {
+    signer = signerFromScVal(val);
+  } catch {
+    return fail('auth payload holds an unreadable signer');
+  }
+  if (signer.kind !== 'External' || (signer.verifier !== ED25519_VERIFIER && signer.verifier !== WEBAUTHN_VERIFIER)) {
+    return fail('signed with a delegated or unknown kind of key, which could refuse at collection');
+  }
+  return signerKey(signer);
 }
 
 function readAuthPayload(signature: xdr.ScVal): { agentKeys: string[]; ruleIds: number[] } {
@@ -43,13 +68,7 @@ function readAuthPayload(signature: xdr.ScVal): { agentKeys: string[]; ruleIds: 
     } else if (name === 'signers') {
       if (entry.val.type !== 'scvMap' || !entry.val.map) return fail('signers is not a map');
       const keys = new Set<string>();
-      for (const s of entry.val.map) {
-        try {
-          keys.add(signerKey(signerFromScVal(s.key)));
-        } catch {
-          return fail('auth payload holds an unreadable signer');
-        }
-      }
+      for (const s of entry.val.map) keys.add(dependableKey(s.key));
       agentKeys = [...keys];
     }
   }
@@ -62,6 +81,8 @@ export function decodePayment(header: string): DecodedPayment {
   if (tx.operations.length !== 1) return fail('expected exactly one operation');
   const op = tx.operations[0];
   if (!op || op.type !== 'invokeHostFunction') return fail('expected an invokeHostFunction operation');
+  // A source of its own would have to sign, and could simply not.
+  if (op.source !== undefined) return fail('the operation may not name a source account');
   if (op.func.type !== 'hostFunctionTypeInvokeContract') return fail('expected a contract invocation');
   const call = op.func.invokeContract;
   if (call.functionName.toString() !== 'transfer' || call.args.length !== 3) return fail('expected transfer(from, to, amount)');
@@ -79,18 +100,25 @@ export function decodePayment(header: string): DecodedPayment {
   if (typeof amount !== 'bigint') return fail('amount is not an i128');
   const asset = Address.fromScAddress(call.contractAddress).toString();
   const base = { account, asset, payTo, amount: amount.toString() };
-  if (!StrKey.isValidContract(account)) return { ...base, agentKeys: [], ruleIds: [] };
+  if (!StrKey.isValidContract(account)) return { ...base, agentKeys: [], ruleIds: [], nonce: null, expirationLedger: null };
+  // Anything else that has to agree at settlement could expire or refuse in the meantime.
+  if ((op.auth ?? []).length > 1) return fail('expected exactly one authorisation entry');
   const own = (op.auth ?? []).flatMap((entry) => {
     const creds = entry.credentials;
+    if (creds.type === 'sorobanCredentialsSourceAccount') return [];
     const address =
       creds.type === 'sorobanCredentialsAddress' ? creds.address
         : creds.type === 'sorobanCredentialsAddressV2' ? creds.addressV2
-          : null;
-    return address !== null && Address.fromScAddress(address.address).toString() === account ? [address] : [];
+          // A form of authorisation this code cannot read could be a second one for the payer.
+          : fail('unsupported credential type');
+    return Address.fromScAddress(address.address).toString() === account ? [address] : [];
   });
-  const [first, ...rest] = own;
+  const [first] = own;
   if (first === undefined) return fail('no auth entry signed by the paying account');
-  // A second entry could name other rules than the ones checked here.
-  if (rest.length > 0) return fail('expected exactly one auth entry for the paying account');
-  return { ...base, ...readAuthPayload(first.signature) };
+  return {
+    ...base,
+    ...readAuthPayload(first.signature),
+    nonce: first.nonce.toString(),
+    expirationLedger: first.signatureExpirationLedger,
+  };
 }

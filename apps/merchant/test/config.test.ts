@@ -17,6 +17,8 @@ describe('loadConfig', () => {
       facilitatorUrl: 'http://localhost:4022',
       rpcUrl: undefined,
       ceilingStroops: undefined,
+      tabFile: 'demo-output/tabs.json',
+      historyFile: 'demo-output/history.json',
     });
     expect(PRICE_STROOPS).toBe('1000000');
   });
@@ -36,6 +38,8 @@ describe('loadConfig', () => {
       facilitatorUrl: 'http://localhost:6000',
       rpcUrl: 'http://localhost:8000/rpc',
       ceilingStroops: 500000000n,
+      tabFile: 'demo-output/tabs.json',
+      historyFile: 'demo-output/history.json',
     });
   });
 

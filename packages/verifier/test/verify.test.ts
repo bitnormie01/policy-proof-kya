@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { xdr } from '@stellar/stellar-sdk';
 import { inspectAccountWith, verifyPayerWith } from '../src/verify';
@@ -11,7 +12,13 @@ import {
 const ACCOUNT = 'CC4MVWB4GU2M7HALDMBSIUEY5NDH6POS7AM7FUKPCMYFISTHLM7WJKKR';
 const AGENT = new Uint8Array(32).fill(8);
 const AGENT_KEY = `ed25519:${Buffer.from(AGENT).toString('hex')}`;
-const PASSKEY = Uint8Array.from([0x04, ...new Array<number>(64).fill(6)]);
+// A real P-256 point: the verifier rejects bytes that no signature could ever match.
+const passkeyPoint = (): Uint8Array => {
+  const ecdh = createECDH('prime256v1');
+  ecdh.setPrivateKey(Buffer.alloc(32, 6));
+  return Uint8Array.from(ecdh.getPublicKey());
+};
+const PASSKEY = passkeyPoint();
 
 const RULES: Record<number, unknown> = {
   0: { id: 0, name: 'owner', context_type: ['Default'], signers: [['External', WEBAUTHN_VERIFIER, PASSKEY]], signer_ids: [0], policies: [], policy_ids: [], valid_until: null },

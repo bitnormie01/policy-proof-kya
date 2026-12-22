@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ppkya-agent": {
+      "command": "node",
+      "args": ["--import", "tsx", "apps/agent/src/mcp.ts"]
+    }
+  }
+}

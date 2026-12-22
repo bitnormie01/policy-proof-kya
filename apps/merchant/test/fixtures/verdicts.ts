@@ -9,6 +9,8 @@ export const PAYMENT: DecodedPayment = {
   amount: '1000000',
   agentKeys: ['ed25519:' + 'ab'.repeat(32)],
   ruleIds: [1],
+  nonce: '7',
+  expirationLedger: 1000,
 };
 
 export const EVIDENCE: Evidence = {

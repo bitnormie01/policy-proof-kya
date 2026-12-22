@@ -5,6 +5,9 @@ export const DEFAULT_PORT = 4021;
 export const DEFAULT_FACILITATOR_PORT = 4022;
 export const DEFAULT_FACILITATOR_URL = 'http://localhost:4022';
 export const DEFAULT_MAX_TRANSACTION_FEE_STROOPS = 2000000;
+export const DEFAULT_TAB_LIMIT_STROOPS = 10000000n;
+/** About 150 ledgers. The facilitator refuses authorisations that live longer than the price terms say. */
+export const DEFAULT_TAB_LIFETIME_SECONDS = 900;
 
 export type Env = Record<string, string | undefined>;
 
@@ -16,6 +19,15 @@ export interface MerchantConfig {
   ceilingStroops: bigint | undefined;
   /** Token contract the merchant is paid in, and that the caps must be on. XLM when unset. */
   asset?: string;
+  assetLabel?: string;
+  priceStroops?: bigint;
+  /** The most one account may owe on a tab. */
+  tabLimitStroops?: bigint;
+  tabLifetimeSeconds?: number;
+  /** Where unsettled tab authorisations are kept. */
+  tabFile?: string;
+  /** Where the history established for each enrolled buyer is kept. */
+  historyFile?: string;
 }
 
 export interface FacilitatorConfig {
@@ -44,30 +56,35 @@ function readOptional(env: Env, name: string): string | undefined {
   return blank(raw) ? undefined : raw;
 }
 
+function readStroops(env: Env, name: string): bigint | undefined {
+  const raw = env[name];
+  if (raw === undefined || blank(raw)) return undefined;
+  if (!/^[1-9][0-9]*$/.test(raw)) throw new Error(`${name} must be a positive whole number of stroops`);
+  return BigInt(raw);
+}
+
 export function loadConfig(env: Env = process.env): MerchantConfig {
   const payTo = env.MERCHANT_PAY_TO;
   if (payTo === undefined || !StrKey.isValidEd25519PublicKey(payTo)) {
     throw new Error('MERCHANT_PAY_TO must be a Stellar G-address');
   }
-  const ceilingRaw = env.MAX_DAILY_LIMIT_STROOPS;
-  let ceilingStroops: bigint | undefined;
-  if (!blank(ceilingRaw)) {
-    if (ceilingRaw === undefined || !/^[1-9][0-9]*$/.test(ceilingRaw)) {
-      throw new Error('MAX_DAILY_LIMIT_STROOPS must be a positive whole number of stroops');
-    }
-    ceilingStroops = BigInt(ceilingRaw);
-  }
   const asset = readOptional(env, 'PAYMENT_ASSET');
   if (asset !== undefined && !StrKey.isValidContract(asset)) {
     throw new Error('PAYMENT_ASSET must be a token contract C-address');
   }
+  const assetLabel = readOptional(env, 'PAYMENT_ASSET_LABEL');
+  const tabLimit = readStroops(env, 'TAB_LIMIT_STROOPS');
   return {
     ...(asset === undefined ? {} : { asset }),
+    ...(assetLabel === undefined ? {} : { assetLabel }),
+    ...(tabLimit === undefined ? {} : { tabLimitStroops: tabLimit }),
+    tabFile: readOptional(env, 'TAB_FILE') ?? 'demo-output/tabs.json',
+    historyFile: readOptional(env, 'HISTORY_FILE') ?? 'demo-output/history.json',
     port: readPort(env, 'PORT', DEFAULT_PORT),
     payTo,
     facilitatorUrl: readOptional(env, 'X402_FACILITATOR_URL') ?? DEFAULT_FACILITATOR_URL,
     rpcUrl: readOptional(env, 'STELLAR_RPC_URL'),
-    ceilingStroops,
+    ceilingStroops: readStroops(env, 'MAX_DAILY_LIMIT_STROOPS'),
   };
 }
 

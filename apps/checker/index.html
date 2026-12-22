@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Account checker — Policy-Proof KYA</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+<style>label { display: block; } input.wide { display: block; width: 100%; max-width: 36rem; } p, #history { overflow-wrap: anywhere; }</style>
+</head>
+<body>
+<header>
+  <h1>Would a shop lend to this agent’s account?</h1>
+  <p>Reads an OpenZeppelin smart account on Stellar Testnet and shows each rule, its verdict and why. It runs in
+  your browser: it asks public RPC and Horizon servers, holds no key and sends nothing.</p>
+</header>
+<main>
+  <section>
+    <h2>Accounts from a recorded demo run</h2>
+    <p class="muted">Testnet is reset from time to time, and its events are kept for about a week, so these can age.</p>
+    <div class="row" id="examples"></div>
+  </section>
+  <section>
+    <h2>Check an account</h2>
+    <form id="check">
+      <p><label>Smart-account address<input class="wide" id="account" placeholder="C…" required autocomplete="off"></label></p>
+      <p><label>Token the shop is paid in (contract address)<input class="wide" id="asset" required autocomplete="off"></label></p>
+      <p><label>Highest total daily cap the shop accepts<br><input id="ceiling" value="5" required inputmode="decimal"></label></p>
+      <p><label>Transaction that created the account (to check its history)
+        <input class="wide" id="createdBy" placeholder="optional" autocomplete="off"></label></p>
+      <button class="primary">Check</button>
+    </form>
+  </section>
+  <section id="output" hidden>
+    <div id="result" aria-live="polite"></div>
+    <p id="history"></p>
+  </section>
+</main>
+<script type="module" src="checker.js"></script>
+</body>
+</html>

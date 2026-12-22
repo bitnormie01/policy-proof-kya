@@ -12,6 +12,7 @@ const ERRORS: Record<ReasonCode, string> = {
   unbounded_agent: '403: unbounded agent',
   no_agent_rule: '403: no agent rule',
   no_human_owner: '403: no human owner',
+  unproven_history: '403: unproven history',
 };
 
 export interface DecideOptions {
@@ -33,9 +34,22 @@ export function dailyEquivalent(limit: SpendingLimit): bigint | null {
   return amount * BigInt(Math.ceil(LEDGERS_PER_DAY / limit.periodLedgers));
 }
 
+// The P-256 field and curve constant, to test that a public key is a point on the curve: y² = x³ − 3x + b.
+const P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+const B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
+
+/**
+ * A key the WebAuthn verifier could accept a signature from. Junk bytes would count as an "owner" who can never
+ * revoke anything. A real point proves no more than that: nobody can tell who, if anyone, holds its secret.
+ */
 function isPasskey(signer: SignerRef): boolean {
-  return signer.kind === 'External' && signer.verifier === WEBAUTHN_VERIFIER
-    && signer.keyData.length >= 65 && signer.keyData[0] === 0x04;
+  if (signer.kind !== 'External' || signer.verifier !== WEBAUTHN_VERIFIER) return false;
+  if (signer.keyData.length < 65 || signer.keyData[0] !== 0x04) return false;
+  const coordinate = (from: number): bigint =>
+    signer.keyData.subarray(from, from + 32).reduce((n, byte) => (n << 8n) | BigInt(byte), 0n);
+  const x = coordinate(1);
+  const y = coordinate(33);
+  return x < P && y < P && (y * y - (x * x * x - 3n * x + B)) % P === 0n;
 }
 
 type Assessment = Pick<RuleEvidence, 'status' | 'why' | 'dailyStroops'>;
@@ -174,6 +188,20 @@ function evaluate(read: ReadState, payment: VerifyInput | null, opts: DecideOpti
   }
 
   return { ok: true, evidence };
+}
+
+/** For a refusal made before the account was read. */
+export function unreadEvidence(input: VerifyInput, opts: DecideOptions): Evidence {
+  return {
+    account: input.account, ledger: 0, wasmHash: null, nextId: null, count: null, asset: opts.asset ?? XLM_SAC,
+    ceilingStroops: opts.ceilingStroops.toString(), dailyTotalStroops: null, rules: [],
+    agentKeys: input.agentKeys, signedRuleIds: input.ruleIds, failedRuleId: null,
+  };
+}
+
+/** A passing view of the rules does not count for an account whose history does not hold up. */
+export function refuseHistory(evidence: Evidence, detail: string): Verdict {
+  return { ok: false, reason: 'unproven_history', error: ERRORS.unproven_history, detail, evidence };
 }
 
 /** The verdict on one signed payment. */

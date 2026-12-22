@@ -11,8 +11,8 @@ const PAY_TO = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 3)).publicKey();
 const agent = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 4));
 const agentHex = Buffer.from(agent.rawPublicKey()).toString('hex');
 
-function authPayload(ruleIds: number[]): xdr.ScVal {
-  const signer = xdr.ScVal.scvVec([
+function authPayload(ruleIds: number[], delegated = false): xdr.ScVal {
+  const signer = xdr.ScVal.scvVec(delegated ? [xdr.ScVal.scvSymbol('Delegated'), new Address(agent.publicKey()).toScVal()] : [
     xdr.ScVal.scvSymbol('External'),
     new Address(ED25519_VERIFIER).toScVal(),
     xdr.ScVal.scvBytes(agent.rawPublicKey()),
@@ -23,7 +23,13 @@ function authPayload(ruleIds: number[]): xdr.ScVal {
   ]);
 }
 
-function header(from: string, fn = 'transfer', withAuth = true, copies = 1): string {
+interface Extra {
+  delegated?: boolean;
+  source?: string;
+  precondition?: (builder: TransactionBuilder) => TransactionBuilder;
+}
+
+function header(from: string, fn = 'transfer', withAuth = true, copies = 1, extra: Extra = {}): string {
   const invoke = new xdr.InvokeContractArgs({
     contractAddress: new Address(XLM_SAC).toScAddress(),
     functionName: fn,
@@ -32,16 +38,20 @@ function header(from: string, fn = 'transfer', withAuth = true, copies = 1): str
   const entry = new xdr.SorobanAuthorizationEntry({
     credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(new xdr.SorobanAddressCredentials({
       address: new Address(from).toScAddress(), nonce: 7n, signatureExpirationLedger: 1000,
-      signature: from.startsWith('C') ? authPayload([1]) : xdr.ScVal.scvVoid(),
+      signature: from.startsWith('C') ? authPayload([1], extra.delegated) : xdr.ScVal.scvVoid(),
     })),
     rootInvocation: new xdr.SorobanAuthorizedInvocation({
       function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(invoke), subInvocations: [],
     }),
   });
-  const tx = new TransactionBuilder(new Account(READ_SOURCE_ACCOUNT, '0'), { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
-    .addOperation(Operation.invokeHostFunction({ func: xdr.HostFunction.hostFunctionTypeInvokeContract(invoke), auth: withAuth ? Array<typeof entry>(copies).fill(entry) : [] }))
-    .setTimeout(60)
-    .build();
+  const builder = new TransactionBuilder(new Account(READ_SOURCE_ACCOUNT, '0'), { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
+    .addOperation(Operation.invokeHostFunction({
+      func: xdr.HostFunction.hostFunctionTypeInvokeContract(invoke),
+      auth: withAuth ? Array<typeof entry>(copies).fill(entry) : [],
+      ...(extra.source === undefined ? {} : { source: extra.source }),
+    }))
+    .setTimeout(60);
+  const tx = (extra.precondition?.(builder) ?? builder).build();
   const body = { x402Version: 2, accepted: { scheme: 'exact', network: 'stellar:testnet' }, payload: { transaction: tx.toXDR() } };
   return Buffer.from(JSON.stringify(body), 'utf8').toString('base64');
 }
@@ -50,6 +60,7 @@ describe('decodePayment', () => {
   it('reads the account, keys and rule ids from a smart-account payment', () => {
     expect(decodePayment(header(ACCOUNT))).toEqual({
       account: ACCOUNT, asset: XLM_SAC, payTo: PAY_TO, amount: '1000000', agentKeys: [`ed25519:${agentHex}`], ruleIds: [1],
+      nonce: '7', expirationLedger: 1000,
     });
   });
   it('returns a G-account payer with no keys and no rule ids', () => {
@@ -68,6 +79,16 @@ describe('decodePayment', () => {
     expect(() => decodePayment(header(ACCOUNT, 'transfer', false))).toThrow(PaymentDecodeError);
   });
   it('refuses two auth entries for the paying account, which could name different rules', () => {
-    expect(() => decodePayment(header(ACCOUNT, 'transfer', true, 2))).toThrow(/exactly one auth entry/);
+    expect(() => decodePayment(header(ACCOUNT, 'transfer', true, 2))).toThrow(/exactly one authorisation entry/);
+  });
+  // Each of these passes a dry run and can make the settlement fail afterwards.
+  it.each([
+    ['a ledger bound', { precondition: (b: TransactionBuilder) => b.setLedgerbounds(0, 1000) }],
+    ['a sequence condition', { precondition: (b: TransactionBuilder) => b.setMinAccountSequence('99') }],
+    ['an extra signer', { precondition: (b: TransactionBuilder) => b.setExtraSigners([PAY_TO]) }],
+    ['a source of its own', { source: PAY_TO }],
+    ['a delegated signer', { delegated: true }],
+  ] satisfies Array<[string, Extra]>)('refuses a payment with %s', (_name, extra: Extra) => {
+    expect(() => decodePayment(header(ACCOUNT, 'transfer', true, 1, extra))).toThrow(PaymentDecodeError);
   });
 });

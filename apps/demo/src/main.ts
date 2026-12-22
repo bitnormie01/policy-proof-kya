@@ -1,187 +1,214 @@
-// `pnpm demo`: the whole claim on Stellar Testnet, with throwaway keys and one real passkey.
-import { mkdirSync, writeFileSync } from 'node:fs';
+// `pnpm demo`: owner, seller and agent on Stellar Testnet. `--auto` replaces the person with a software
+// passkey so the whole run needs no browser.
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
-import { Keypair, scValToNative } from '@stellar/stellar-sdk';
-import type { Express } from 'express';
-import { createApp, createFacilitator } from '@ppkya/merchant';
-import { ACCOUNT_WASM_HASH, DEFAULT_RPC_URL } from '@ppkya/verifier';
-import {
-  accountConstructorArgs, authDigest, cappedRuleArgs, deployAccount, ed25519Signer, entryAddress, explorer,
-  fundedKeypair, invokeOperation, passkeySignature, passkeySigner, preparePayment, server, signTransfer,
-  signedEntry, simulate, submit, transferOperation, xlmBalance, type Agent,
-} from '@ppkya/account';
-import { startPage, type Line, type Page } from './page.js';
+import { StrKey, type Keypair } from '@stellar/stellar-sdk';
+import { decodePaymentSignatureHeader, encodePaymentSignatureHeader } from '@x402/core/http';
+import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
+import { explorer, preparePayment, signTransfer, softwarePasskey } from '@ppkya/account';
+import { readBalance } from '@ppkya/verifier';
+import { allowanceAccount, cappedAccount, soleKeyAccount, type BuiltAccount } from './accounts.js';
+import { startAgent, type AgentProcess } from './mcp-agent.js';
+import { AGENT_FILE, CAP, CEILING, PRICE, TAB_FILE, UNIT, createWorld, type World } from './world.js';
 
-const XLM = 10_000_000n;
-const CAP = 5n * XLM;
-const CEILING = 5n * XLM;
-const STRICT_CEILING = 1n * XLM;
-const PRICE = 1_000_000n; // 0.1 XLM, the merchant's price
-const APPROVAL_LEDGERS = 360; // about 30 minutes to answer the passkey prompt
+const AUTO = process.argv.includes('--auto');
+const PERSON_WAIT_MS = 15 * 60 * 1000;
 const SPENDING_LIMIT_EXCEEDED = 'Error(Contract, #3221)'; // from the OpenZeppelin spending-limit policy
-// Testnet state rent makes a smart-account payment cost several XLM in fees (53 to 61 XLM for an account's
-// first payment when measured), far above the facilitator's 0.2 XLM default. Friendbot XLM pays for it.
-const MAX_FEE_STROOPS = 1_000_000_000;
 
-const results: Array<Line & { ok: boolean }> = [];
-const contracts: Record<string, string> = {};
-const identities: { merchant?: string; agents?: Record<string, { publicKey: string; ruleId: number }> } = {};
+const checks: Array<{ ok: boolean; text: string; tx?: string }> = [];
 const transactions: Record<string, string> = {};
 
-function check(page: Page, ok: boolean, text: string, href?: string): void {
-  const line = href === undefined ? { text, ok } : { text, ok, href };
-  results.push(line);
-  page.log(line);
+function check(ok: boolean, text: string, tx?: string): void {
+  checks.push(tx === undefined ? { ok, text } : { ok, text, tx });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${text}${tx === undefined ? '' : `\n      ${explorer('tx', tx)}`}`);
 }
 
-function note(page: Page, text: string, kind: 'tx' | 'contract', id: string): void {
-  page.log({ text: `${text}: ${id}`, href: explorer(kind, id) });
+const step = (text: string): void => console.log(`\n${text}`);
+
+function openBrowser(url: string): void {
+  if (process.env.NO_OPEN === '1') return;
+  const [command, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]]
+    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  spawn(command as string, args as string[], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 }
 
-async function listen(app: Express): Promise<{ url: string; server: Server }> {
-  return new Promise((resolve, reject) => {
-    const running = app.listen(0, '127.0.0.1', (error?: Error) => {
-      const bound = running.address();
-      if (error || bound === null || typeof bound !== 'object') return reject(error ?? new Error('no port'));
-      resolve({ url: `http://127.0.0.1:${bound.port}`, server: running });
-    });
+/** Wait until the owner has made a change in the console. */
+async function ownerDoes(world: World, action: string, ask: string): Promise<string> {
+  console.log(`\n>>> In the owner console (${world.ownerUrl}): ${ask}`);
+  const until = Date.now() + PERSON_WAIT_MS;
+  while (Date.now() < until) {
+    const made = world.owner.transactions.find((t) => t.action === action);
+    if (made) return made.hash;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error(`nothing happened in the owner console within 15 minutes`);
+}
+
+/** The owner's two decisions: an account, then a cap for the agent. */
+async function setUpOwner(world: World): Promise<string> {
+  if (AUTO) {
+    const passkey = softwarePasskey();
+    await world.owner.register(passkey.spki, passkey.credentialId);
+    const approval = await world.owner.prepare(
+      { type: 'add_agent', agentKey: world.agentKey.publicKey(), capStroops: CAP.toString() },
+    );
+    await world.owner.approve(approval.id, passkey.assert(approval.challenge));
+    autoRevoke = async () => {
+      const revoke = await world.owner.prepare({ type: 'revoke', ruleId: 1 });
+      await world.owner.approve(revoke.id, passkey.assert(revoke.challenge));
+    };
+  } else {
+    openBrowser(world.ownerUrl);
+    await ownerDoes(world, 'add_agent', 'create your passkey, then approve a 5 TESTUSD daily cap for the agent.');
+  }
+  const account = world.owner.account;
+  if (account === null) throw new Error('the owner console has no account');
+  for (const { action, hash } of world.owner.transactions) transactions[`owner_${action}`] = hash;
+  return account;
+}
+
+let autoRevoke: (() => Promise<void>) | undefined;
+
+interface Bought { ok: boolean; status: number | string; reason?: string; detail?: string; owed?: string; items?: number }
+interface Settled { status: string; owed: string; transaction?: string; error?: string }
+
+/** The first authorisation the seller was given, to try collecting it after the last one was collected. */
+function voucherOnFile(account: string): { payload: PaymentPayload; requirements: PaymentRequirements } {
+  const tabs = JSON.parse(readFileSync(TAB_FILE, 'utf8')) as Array<{
+    account: string; voucher: { payload: PaymentPayload; requirements: PaymentRequirements };
+  }>;
+  const tab = tabs.find((t) => t.account === account);
+  if (!tab) throw new Error('the seller has no authorisation on file');
+  return tab.voucher;
+}
+
+async function facilitator<T>(world: World, path: 'verify' | 'settle', payload: PaymentPayload, requirements: PaymentRequirements): Promise<T> {
+  const res = await fetch(`${world.facilitatorUrl}/${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ paymentPayload: payload, paymentRequirements: requirements }),
   });
+  return (await res.json()) as T;
 }
 
-async function setUp(page: Page) {
-  page.log({ text: 'Funding throwaway Testnet accounts with Friendbot…' });
-  const [deployer, facilitator, merchant] = await Promise.all([fundedKeypair(), fundedKeypair(), fundedKeypair()]);
-  const cappedKey = Keypair.random();
-  const uncappedKey = Keypair.random();
+const held = (world: World): Promise<bigint> => readBalance(world.asset, world.merchant.publicKey());
 
-  const { spki, credentialId } = await page.register();
-  const owner = passkeySigner(spki, credentialId);
+/** The demo's own buyers introduce their accounts to the shop, as the agent does for the owner's. */
+async function enroll(world: World, built: BuiltAccount): Promise<void> {
+  const res = await fetch(`${world.sellerUrl}/api/enroll`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ account: built.account, createdBy: built.transactions.deploy }),
+  });
+  if (!res.ok) console.log(`      (the shop would not enrol ${built.account}: ${await res.text()})`);
+}
 
-  async function account(name: string, label: string, args: ReturnType<typeof accountConstructorArgs>): Promise<string> {
-    const deployed = await deployAccount(deployer, ACCOUNT_WASM_HASH, args);
-    contracts[name] = deployed.contractId;
-    transactions[`deploy_${name}`] = deployed.hash;
-    note(page, label, 'contract', deployed.contractId);
-    const funded = await submit(deployer, transferOperation(deployer.publicKey(), deployed.contractId, 10n * XLM));
-    transactions[`fund_${name}`] = funded.hash;
-    return deployed.contractId;
-  }
+async function scenarios(world: World, agent: AgentProcess, account: string): Promise<Record<string, BuiltAccount>> {
+  step('1. The agent buys on a tab: goods first, money later.');
+  const wallet = await agent.call<{ shopWouldServe: boolean; refusal?: string }>('my_wallet');
+  check(wallet.shopWouldServe, `The shop accepts the owner's account: every rule capped or passkey-only`);
+  const bought: Bought[] = [await agent.call('buy_report')];
+  const first = voucherOnFile(account);
+  bought.push(await agent.call('buy_report'), await agent.call('buy_report'));
+  check(bought.every((b) => b.ok) && bought[2]?.owed === '0.3' && (await held(world)) === 0n,
+    `Three reports handed over, ${bought[2]?.owed} TESTUSD owed, nothing moved on chain yet`);
 
-  const capped = await account('cappedAccount', 'Account A, administered by your passkey', accountConstructorArgs(owner));
-  const uncapped = await account('uncappedAccount', 'Account B, where the agent holds the only key',
-    accountConstructorArgs(ed25519Signer(uncappedKey)));
+  step('2. The seller collects once.');
+  const settled = await agent.call<Settled>('settle_tab');
+  if (settled.transaction) transactions.settlement = settled.transaction;
+  check(settled.status === 'collected' && (await held(world)) === 3n * PRICE,
+    `One transaction paid for all three: the seller now holds 0.3 TESTUSD`, settled.transaction);
+  const again = await facilitator<{ success: boolean; errorReason?: string }>(world, 'settle', first.payload, first.requirements);
+  check(!again.success && (await held(world)) === 3n * PRICE,
+    `The seller tries to collect the first authorisation as well: refused (same nonce), still 0.3`);
 
-  // The one thing only the owner can do: authorise the agent's rule and its spending limit.
-  const args = cappedRuleArgs('agent-capped', ed25519Signer(cappedKey), CAP);
-  const recorded = await simulate(invokeOperation(capped, 'add_context_rule', args));
-  const entries = recorded.result?.auth ?? [];
-  const at = entries.findIndex((entry) => entryAddress(entry) === capped);
-  const entry = entries[at];
-  if (!entry) throw new Error('the account did not ask for its own authorisation');
-  const expiration = (await server.getLatestLedger()).sequence + APPROVAL_LEDGERS;
-  const assertion = await page.approve(authDigest(capped, entry, expiration, [0]), credentialId);
-  const signed = signedEntry(entry, expiration, [0], owner, passkeySignature(assertion));
-  const approved = entries.map((other, i) => (i === at ? signed : other));
-  const added = await submit(deployer, invokeOperation(capped, 'add_context_rule', args, approved));
-  if (!added.returnValue) throw new Error('add_context_rule returned nothing');
-  const ruleId = (scValToNative(added.returnValue) as { id: number }).id;
-  transactions.approveCap = added.hash;
-  note(page, `Passkey approval on chain: agent may spend ${CAP / XLM} XLM a day (rule ${ruleId})`, 'tx', added.hash);
+  step('3. The agent is talked into sending the money elsewhere.');
+  const stolen = await agent.call<{ allowed: boolean; chainError?: string }>('check_transfer', { to: StrKey.encodeContract(randomBytes(32)), amount: '10' });
+  check(!stolen.allowed && stolen.chainError === SPENDING_LIMIT_EXCEEDED,
+    `Moving 10 TESTUSD past the 5 a day cap: the chain itself refuses with ${stolen.chainError}`);
 
-  identities.merchant = merchant.publicKey();
-  identities.agents = {
-    capped: { publicKey: cappedKey.publicKey(), ruleId },
-    uncapped: { publicKey: uncappedKey.publicKey(), ruleId: 0 },
+  step('4. A buyer hides a second, unlimited key next to the capped one.');
+  // One after another: they share a fee payer, whose transactions are numbered in order.
+  const trap = await cappedAccount(world, true);
+  const sole = await soleKeyAccount(world);
+  const control = await cappedAccount(world, false);
+  const leftover = await allowanceAccount(world);
+  for (const built of [trap, sole, control]) await enroll(world, built);
+  const spare = trap.spare;
+  if (!spare) throw new Error('no spare key');
+  const drained = await signTransfer(
+    { account: trap.account, key: spare.key, ruleId: spare.ruleId },
+    { payTo: world.merchant.publicKey(), stroops: 50n * UNIT, asset: world.asset },
+  ).then(() => true, () => false);
+  check(drained, `The chain would let that second key move 50 TESTUSD, ten times the cap`);
+  const buyAs = async (built: BuiltAccount): Promise<Bought> => {
+    const other = await startAgent({
+      AGENT_FILE, AGENT_ACCOUNT: built.account, AGENT_ACCOUNT_CREATED_BY: built.transactions.deploy ?? '',
+    });
+    return other.call<Bought>('buy_report').finally(() => other.close());
   };
-  return {
-    facilitator,
-    merchant,
-    capped: { account: capped, key: cappedKey, ruleId } satisfies Agent,
-    uncapped: { account: uncapped, key: uncappedKey, ruleId: 0 } satisfies Agent,
-  };
+  const refused = await buyAs(trap);
+  check(!refused.ok && refused.status === 403 && refused.reason === 'unbounded_agent',
+    `The shop refuses the capped key too: ${refused.status} ${refused.reason}. ${refused.detail}`);
+  const stale = await buyAs(leftover);
+  check(!stale.ok && stale.reason === 'unproven_history',
+    `Spare key removed again, but it left an allowance behind: ${stale.status} ${stale.reason}`,
+    leftover.transactions.approve);
+
+  step('5. An agent that holds its account’s only key pays at once with plain x402.');
+  const url = `${world.sellerUrl}/paid`;
+  const bad = await preparePayment(url, { account: sole.account, key: world.agentKey, ruleId: 0 });
+  const payload = decodePaymentSignatureHeader(bad.header);
+  const view = await facilitator<{ isValid?: boolean }>(world, 'verify', payload, payload.accepted);
+  const before = await held(world);
+  const paid = await fetch(url, { headers: { 'X-PAYMENT': encodePaymentSignatureHeader(payload) } });
+  const why = (await paid.json()) as { reason?: string };
+  check(view.isValid === true && paid.status === 403 && why.reason === 'unbounded_agent' && (await held(world)) === before,
+    `x402 calls its payment valid=${String(view.isValid)}; the shop answers ${paid.status} ${why.reason}, nothing moves`);
+
+  step('6. The owner changes their mind.');
+  const lent = await agent.call<Bought>('buy_report');
+  check(lent.ok && lent.owed === '0.1', `One more report on a new tab: ${lent.owed} TESTUSD owed`);
+  if (AUTO) await autoRevoke?.();
+  else await ownerDoes(world, 'revoke', 'press Revoke on the agent’s rule.');
+  const revoke = world.owner.transactions.find((t) => t.action === 'revoke');
+  if (revoke) transactions.owner_revoke = revoke.hash;
+  const after = await agent.call<Bought>('buy_report');
+  const seen = (await (await fetch(`${world.sellerUrl}/api/check?account=${account}`)).json()) as { verdict: { reason?: string } };
+  check(!after.ok && seen.verdict.reason === 'no_agent_rule',
+    `After the revoke the agent’s key authorises nothing (${after.reason}) and the shop sees ${seen.verdict.reason}`,
+    revoke?.hash);
+  const lost = await agent.call<Settled>('settle_tab');
+  check(lost.status === 'unpaid' && (await held(world)) === before,
+    `The seller’s risk is real: the ${lost.owed} owed at the revoke can no longer be collected`);
+
+  return { trap, sole, control, leftover };
 }
 
-interface Reply { status: number; reason: string | undefined; tx: string | undefined }
-
-async function pay(url: string, header: string, headerName = 'PAYMENT-SIGNATURE'): Promise<Reply> {
-  const res = await fetch(url, { headers: { [headerName]: header } });
-  const body = (await res.json().catch(() => ({}))) as { reason?: string };
-  const settled = res.headers.get('PAYMENT-RESPONSE');
-  const tx = settled === null ? undefined
-    : (JSON.parse(Buffer.from(settled, 'base64').toString('utf8')) as { transaction?: string }).transaction;
-  return { status: res.status, reason: body.reason, tx };
-}
-
-async function scenarios(page: Page, world: Awaited<ReturnType<typeof setUp>>, servers: Server[]): Promise<void> {
-  const quiet = (line: string): void => console.log(`    [server] ${line.split(' evidence=')[0]}`);
-  const facilitator = await listen(createFacilitator({
-    port: 0, secretKey: world.facilitator.secret(), rpcUrl: DEFAULT_RPC_URL, maxTransactionFeeStroops: MAX_FEE_STROOPS,
-  }, quiet));
-  servers.push(facilitator.server);
-  const payTo = world.merchant.publicKey();
-  async function merchantAt(ceilingStroops: bigint): Promise<string> {
-    const app = await listen(createApp(
-      { port: 0, payTo, facilitatorUrl: facilitator.url, rpcUrl: undefined, ceilingStroops }, { log: quiet },
-    ));
-    servers.push(app.server);
-    return `${app.url}/paid`;
-  }
-  const shop = await merchantAt(CEILING);
-  const strictShop = await merchantAt(STRICT_CEILING);
-
-  page.log({ text: `Merchant serves only agents capped at ${CEILING / XLM} XLM a day or less.` });
-
-  // 1. The capped agent pays and is served.
-  const before = await xlmBalance(payTo);
-  const good = await preparePayment(shop, world.capped);
-  const served = await pay(shop, good.header);
-  const paid = (await xlmBalance(payTo)) - before;
-  if (served.tx) transactions.settlement = served.tx;
-  const onChain = served.tx ? (await server.pollTransaction(served.tx, { attempts: 30 })).status : 'none';
-  check(page, served.status === 200 && onChain === 'SUCCESS' && paid === PRICE,
-    `Capped agent: HTTP ${served.status}, merchant received ${paid} stroops, transaction ${onChain}`,
-    served.tx ? explorer('tx', served.tx) : undefined);
-
-  // 2. The uncapped agent sends a payment x402 itself accepts, and is refused.
-  const bad = await preparePayment(shop, world.uncapped);
-  const facilitatorView = (await (await fetch(`${facilitator.url}/verify`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ paymentPayload: bad.payload, paymentRequirements: bad.payload.accepted }),
-  })).json()) as { isValid?: boolean };
-  const held = await xlmBalance(payTo);
-  const refused = await pay(shop, bad.header);
-  check(page, facilitatorView.isValid === true && refused.status === 403 && refused.reason === 'unbounded_agent',
-    `Uncapped agent: the facilitator calls its payment valid=${String(facilitatorView.isValid)}, `
-    + `the merchant answers ${refused.status} ${refused.reason}`);
-
-  // 3. The same payment through the older header that x402 also reads.
-  const sneaky = await pay(shop, bad.header, 'X-PAYMENT');
-  check(page, sneaky.status === 403 && (await xlmBalance(payTo)) === held,
-    `Uncapped agent retries with X-PAYMENT: ${sneaky.status} ${sneaky.reason}, nothing moved`);
-
-  // 4. Same agent and same on-chain rules, stricter merchant.
-  const strict = await pay(strictShop, (await preparePayment(strictShop, world.capped)).header);
-  check(page, strict.status === 403 && strict.reason === 'unbounded_agent' && (await xlmBalance(payTo)) === held,
-    `Capped agent at a merchant with a ${STRICT_CEILING / XLM} XLM ceiling: ${strict.status} ${strict.reason}`);
-
-  // 5. The cap the merchant relied on is enforced by the chain itself.
-  let chainError = 'the transfer was accepted';
-  try {
-    await signTransfer(world.capped, payTo, CAP + XLM);
-  } catch (err) {
-    chainError = /Error\(Contract, #\d+\)/.exec(err instanceof Error ? err.message : String(err))?.[0] ?? 'an unnamed error';
-  }
-  check(page, chainError === SPENDING_LIMIT_EXCEEDED,
-    `Capped agent tries to move ${(CAP + XLM) / XLM} XLM past its cap: the chain rejects it with ${chainError}`);
-}
-
-function writeReport(): string {
+function writeReport(world: World, account: string, others: Record<string, BuiltAccount>): string {
   mkdirSync('demo-output', { recursive: true });
   const path = `demo-output/run-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+  for (const [name, built] of Object.entries(others)) {
+    for (const [action, hash] of Object.entries(built.transactions)) transactions[`${name}_${action}`] = hash;
+  }
   const report = {
-    network: 'stellar:testnet', ranAt: new Date().toISOString(), contracts, ...identities, transactions,
-    checks: results.map(({ text, ok }) => ({ ok, text })),
+    network: 'stellar:testnet',
+    ranAt: new Date().toISOString(),
+    ownerSigning: AUTO ? 'software passkey (unattended run)' : 'passkey in a browser',
+    asset: { code: 'TESTUSD', contract: world.asset, note: 'a test asset issued by this run; no value' },
+    merchant: world.merchant.publicKey(),
+    agentKey: world.agentKey.publicKey(),
+    allowanceSpender: others.leftover && 'spender' in others.leftover
+      ? (others.leftover as { spender: Keypair }).spender.publicKey() : null,
+    contracts: {
+      ownerAccount: account,
+      spareKeyAccount: others.trap?.account,
+      soleKeyAccount: others.sole?.account,
+      cappedAccount: others.control?.account,
+      allowanceAccount: others.leftover?.account,
+    },
+    transactions,
+    checks,
   };
   writeFileSync(path, `${JSON.stringify(report, null, 2)}\n`);
   return path;
@@ -189,22 +216,40 @@ function writeReport(): string {
 
 async function main(): Promise<void> {
   const servers: Server[] = [];
-  const page = await startPage(Number(process.env.DEMO_PORT ?? 4020));
+  let agent: AgentProcess | undefined;
   try {
-    await scenarios(page, await setUp(page), servers);
-    const passed = results.length > 0 && results.every((r) => r.ok);
-    page.log({ text: `${passed ? 'All' : 'Not all'} checks passed. Receipts: ${writeReport()}`, ok: passed });
+    const world = await createWorld(servers, {
+      owner: Number(process.env.OWNER_PORT ?? 4020), seller: Number(process.env.SELLER_PORT ?? 4021),
+    }, console.log);
+    writeFileSync(AGENT_FILE, JSON.stringify({ secret: world.agentKey.secret(), sellerUrl: world.sellerUrl }, null, 2));
+    console.log(`\nSeller console: ${world.sellerUrl}\nOwner console:  ${world.ownerUrl}`);
+    console.log(`The shop takes TESTUSD (test asset) and serves agents capped at ${CEILING / UNIT} a day or less.`);
+    if (AUTO) console.log('Unattended run: a software passkey stands in for the account owner.');
+
+    const account = await setUpOwner(world);
+    const createdBy = transactions.owner_create_account;
+    writeFileSync(AGENT_FILE,
+      JSON.stringify({ secret: world.agentKey.secret(), account, createdBy, sellerUrl: world.sellerUrl }, null, 2));
+    console.log(`Owner's account: ${account}\n${explorer('contract', account)}`);
+
+    agent = await startAgent({ AGENT_FILE });
+    const others = await scenarios(world, agent, account);
+    const passed = checks.every((c) => c.ok);
+    console.log(`\n${passed ? 'All' : 'NOT all'} ${checks.length} checks passed. Receipts: ${writeReport(world, account, others)}`);
     process.exitCode = passed ? 0 : 1;
+    if (!AUTO) {
+      console.log('\nThe consoles stay open so you can look around. Press Ctrl+C to stop.');
+      await new Promise(() => {});
+    }
   } catch (err) {
-    page.log({ text: `Demo stopped: ${err instanceof Error ? err.message : String(err)}`, ok: false });
+    console.error(`Demo stopped: ${err instanceof Error ? err.message : String(err)}`);
     process.exitCode = 1;
   } finally {
-    page.finish();
-    for (const s of servers) s.close();
-    // Leave the page up long enough to show the result, then exit.
-    setTimeout(() => page.close(), 4000).unref();
-    await new Promise((resolve) => setTimeout(resolve, 4000));
-    page.close();
+    await agent?.close();
+    for (const s of servers) {
+      s.close();
+      s.closeAllConnections();
+    }
   }
 }
 
