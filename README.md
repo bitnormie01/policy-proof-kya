@@ -114,7 +114,7 @@ The gate decodes the payer, the signing keys and the chosen rule ids from the si
 - **Only one account build is accepted.** Any other WASM hash, including newer or forked OpenZeppelin accounts, is refused as untrusted.
 - **Only XLM** and the pinned spending-limit policy count as a cap. Daily means a window of 17,280 ledgers.
 - **The check covers one account.** It says nothing about other accounts the same agent may control.
-- **Fees are high for small payments.** On Testnet, state rent made an account's first payment cost about 53 XLM in network fees and the next about 5 XLM (measured 2026-12-22). The demo's facilitator raises its fee ceiling to cover this with Friendbot XLM. At these prices a 0.1 XLM payment from a smart account is not economical; mainnet costs were not measured.
+- **Fees are high for small payments.** On Testnet, state rent made an account's first payment cost about 53 to 61 XLM in network fees and the next about 5 XLM (measured 2026-12-22). The demo's facilitator raises its fee ceiling to cover this with Friendbot XLM. At these prices a 0.1 XLM payment from a smart account is not economical; mainnet costs were not measured.
 - **The facilitator is run locally with a small patch.** x402's Stellar facilitator (2.34.0) rejects any event other than the transfer in its simulation, and the spending-limit policy emits one. [`policy-event.ts`](apps/merchant/src/policy-event.ts) removes exactly that policy's event before the upstream validator runs, so a hosted facilitator would need the same allowance.
 - **Testnet only and unaudited.** Testnet is reset from time to time, which removes recorded runs.
 

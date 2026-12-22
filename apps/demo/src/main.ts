@@ -22,7 +22,7 @@ const STRICT_CEILING = 1n * XLM;
 const PRICE = 1_000_000n; // 0.1 XLM, the merchant's price
 const APPROVAL_LEDGERS = 360; // about 30 minutes to answer the passkey prompt
 const SPENDING_LIMIT_EXCEEDED = 'Error(Contract, #3221)'; // from the OpenZeppelin spending-limit policy
-// Testnet state rent makes a smart-account payment cost several XLM in fees (about 53 XLM for an account's
+// Testnet state rent makes a smart-account payment cost several XLM in fees (53 to 61 XLM for an account's
 // first payment when measured), far above the facilitator's 0.2 XLM default. Friendbot XLM pays for it.
 const MAX_FEE_STROOPS = 1_000_000_000;
 
