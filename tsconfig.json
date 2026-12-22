@@ -14,5 +14,5 @@
     "forceConsistentCasingInFileNames": true
   },
   "include": ["packages/*/src", "packages/*/test", "apps/*/src", "apps/*/test", "vitest.config.ts", "vitest.testnet.config.ts"],
-  "exclude": ["**/node_modules/**", "apps/demo/test/setup-auth-tree.test.ts"]
+  "exclude": ["**/node_modules/**"]
 }

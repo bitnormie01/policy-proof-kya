@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Policy-Proof KYA demo</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  button { font: inherit; padding: .6rem 1.2rem; margin-right: .5rem; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .45; }
+  li { margin: .35rem 0; overflow-wrap: anywhere; }
+  li.ok::marker { content: "\2713  "; color: #137333; }
+  li.bad::marker { content: "\2717  "; color: #c5221f; }
+  #status { min-height: 1.5rem; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Policy-Proof KYA</h1>
+<p>You are the account owner. Your passkey administers a new Testnet smart account, and you use it to
+cap what an AI agent may spend: <strong>5 XLM a day</strong>. Everything here is Testnet with throwaway keys.</p>
+<p>
+  <button id="register" disabled>1. Create passkey</button>
+  <button id="approve" disabled>2. Approve the agent's cap</button>
+</p>
+<p id="status">Preparing&hellip;</p>
+<ul id="lines"></ul>
+<script>
+const $ = (id) => document.getElementById(id);
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const raw = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+let state = { phase: 'working', lines: [] };
+let busy = false;
+
+async function post(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) throw new Error('the demo did not accept that (HTTP ' + res.status + ')');
+}
+
+async function act(work) {
+  busy = true;
+  render();
+  try {
+    await work();
+    state.phase = 'working';
+  } catch (err) {
+    $('status').textContent = 'Not done: ' + err.message + '. Press the button to try again.';
+    busy = false;
+    $(state.phase).disabled = false;
+    return;
+  }
+  busy = false;
+  render();
+}
+
+$('register').onclick = () => act(async () => {
+  const credential = await navigator.credentials.create({ publicKey: {
+    rp: { name: 'Policy-Proof KYA demo' },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'demo-owner ' + new Date().toISOString().slice(0, 16), displayName: 'Demo account owner' },
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+    authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' },
+    timeout: 120000,
+  } });
+  await post('/register', { credentialId: b64(credential.rawId), publicKey: b64(credential.response.getPublicKey()) });
+});
+
+$('approve').onclick = () => act(async () => {
+  const assertion = await navigator.credentials.get({ publicKey: {
+    challenge: raw(state.challenge),
+    allowCredentials: [{ type: 'public-key', id: raw(state.credentialId) }],
+    userVerification: 'required',
+    timeout: 120000,
+  } });
+  await post('/approve', {
+    authenticatorData: b64(assertion.response.authenticatorData),
+    clientDataJSON: b64(assertion.response.clientDataJSON),
+    signature: b64(assertion.response.signature),
+  });
+});
+
+const STATUS = {
+  register: 'Press "1. Create passkey".',
+  working: 'Working on Testnet\u2026 this takes a few seconds.',
+  approve: 'Press "2. Approve the agent\'s cap".',
+  done: 'Done. Every transaction above is on Testnet.',
+};
+
+function render() {
+  $('register').disabled = busy || state.phase !== 'register';
+  $('approve').disabled = busy || state.phase !== 'approve';
+  $('status').textContent = busy ? 'Waiting for your passkey\u2026' : STATUS[state.phase];
+  $('lines').replaceChildren(...state.lines.map((line) => {
+    const li = document.createElement('li');
+    if (line.ok !== undefined) li.className = line.ok ? 'ok' : 'bad';
+    li.textContent = line.text + ' ';
+    if (line.href) {
+      const a = document.createElement('a');
+      a.href = line.href; a.target = '_blank'; a.rel = 'noreferrer'; a.textContent = 'view';
+      li.append(a);
+    }
+    return li;
+  }));
+}
+
+let seen = '';
+async function poll() {
+  try {
+    const text = await (await fetch('/state')).text();
+    if (!busy && text !== seen) { seen = text; state = JSON.parse(text); render(); }
+  } catch {
+    $('status').textContent = state.phase === 'done' ? STATUS.done : 'The demo process has stopped.';
+  }
+  setTimeout(poll, 700);
+}
+poll();
+</script>
+</body>
+</html>

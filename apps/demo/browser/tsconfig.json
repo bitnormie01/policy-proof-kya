@@ -1,6 +1,0 @@
-{
-  "extends": "../../../tsconfig.json",
-  "compilerOptions": { "lib": ["ES2022", "DOM"] },
-  "include": ["./*.ts", "../test/setup-auth-tree.test.ts"],
-  "exclude": ["**/node_modules/**"]
-}
