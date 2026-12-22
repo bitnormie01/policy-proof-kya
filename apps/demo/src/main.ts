@@ -86,9 +86,12 @@ function voucherOnFile(account: string): { payload: PaymentPayload; requirements
 
 async function facilitator<T>(world: World, path: 'verify' | 'settle', payload: PaymentPayload, requirements: PaymentRequirements): Promise<T> {
   const res = await fetch(`${world.facilitatorUrl}/${path}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${world.facilitatorToken}` },
     body: JSON.stringify({ paymentPayload: payload, paymentRequirements: requirements }),
   });
+  // An error answer must not read as the refusal a step is looking for.
+  if (!res.ok) throw new Error(`the facilitator answered ${res.status} to /${path}`);
   return (await res.json()) as T;
 }
 
@@ -119,7 +122,7 @@ async function scenarios(world: World, agent: AgentProcess, account: string): Pr
   check(settled.status === 'collected' && (await held(world)) === 3n * PRICE,
     `One transaction paid for all three: the seller now holds 0.3 TESTUSD`, settled.transaction);
   const again = await facilitator<{ success: boolean; errorReason?: string }>(world, 'settle', first.payload, first.requirements);
-  check(!again.success && (await held(world)) === 3n * PRICE,
+  check(again.success === false && (await held(world)) === 3n * PRICE,
     `The seller tries to collect the first authorisation as well: refused (same nonce), still 0.3`);
 
   step('3. The agent is talked into sending the money elsewhere.');

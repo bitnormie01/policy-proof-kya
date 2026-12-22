@@ -89,7 +89,7 @@ export async function createWorld(servers: Server[], ports: { owner: number; sel
   });
   const ownerUrl = await listen(createOwnerApp(owner), ports.owner, servers);
 
-  return { deployer, issuer, merchant, agentKey, asset: contractId, owner, ownerUrl, sellerUrl, facilitatorUrl };
+  return { deployer, issuer, merchant, agentKey, asset: contractId, owner, ownerUrl, sellerUrl, facilitatorUrl, facilitatorToken };
 }
 
 export type World = Awaited<ReturnType<typeof createWorld>>;
