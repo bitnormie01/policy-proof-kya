@@ -64,6 +64,8 @@ The money is **TESTUSD, a test asset the run issues itself**, with no value. Fee
 
 `pnpm demo:auto` runs the same with a software passkey in the owner's place and no browser. It is for testing: it does not show that a person approved anything.
 
+A passing run prints two `Simulation error` lines from the x402 library. Those are the two refusals the run is there to provoke: collecting an earlier authorisation again, and collecting after the revoke.
+
 ### Be the agent yourself
 
 With `pnpm demo` running, open this folder in an MCP client. [`.mcp.json`](.mcp.json) registers the server for Claude Code; other clients can start it with `pnpm agent:mcp`. It has five tools: `my_wallet`, `shop_terms`, `buy_report`, `settle_tab`, `check_transfer`. The agent holds one capped key and nothing else. After the scripted run has revoked it, add the cap again in the owner console.
