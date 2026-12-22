@@ -1,5 +1,5 @@
 // The demo's Testnet world: throwaway funded keys, a test asset, and the three services on localhost.
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Keypair } from '@stellar/stellar-sdk';
@@ -37,6 +37,8 @@ export async function listen(app: Express, port: number, servers: Server[]): Pro
 }
 
 export async function createWorld(servers: Server[], ports: { owner: number; seller: number }, log: (line: string) => void) {
+  // Git-ignored, so a fresh clone does not have it.
+  mkdirSync(`${ROOT}demo-output`, { recursive: true });
   for (const file of [TAB_FILE, HISTORY_FILE, AGENT_FILE, `${ROOT}demo-output/agent-tabs`]) {
     rmSync(file, { force: true, recursive: true });
   }

@@ -125,7 +125,11 @@ const actions = (rule) => {
 };
 
 async function load() {
-  state = await (await fetch('/api/state')).json();
+  const res = await fetch('/api/state');
+  const answer = await res.json();
+  // A failed read keeps what is on screen; the next refresh tries again.
+  if (!res.ok) throw new Error(answer.error);
+  state = answer;
   const ready = state.account !== null;
   $('start').hidden = ready;
   $('grant').hidden = !ready;
@@ -150,10 +154,15 @@ function ed25519Hex(address) {
   return `ed25519:${hex}`;
 }
 
-await load();
-say(state.account === null ? '' : 'Ready.');
+await load().then(
+  () => say(state.account === null ? '' : 'Ready.'),
+  (err) => say(`Could not read the account: ${err.message}. Trying again…`, 'bad verdict'),
+);
 // An agent or a seller may change what is shown here; keep it current while nothing is being approved.
-setInterval(() => { if (!document.querySelector('button:disabled')) load().catch(() => {}); }, 8000);
+setInterval(() => {
+  if (document.querySelector('button:disabled')) return;
+  load().then(() => { if ($('status').textContent.startsWith('Could not read')) say('Ready.'); }, () => {});
+}, 8000);
 </script>
 </body>
 </html>
