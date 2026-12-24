@@ -40,7 +40,7 @@ export async function recordDemo(scenario,{project=process.cwd()}={}){
  // build-system run 2: with build/narration.json (compose.py --lengths), each scene is held for its measured
  // narration, so the take is as long as the cut and compose never freezes a frame. Without it, minSeconds || 4.
  let narration=null;
- try{narration=JSON.parse(fs.readFileSync(path.join(build,'narration.json'),'utf8'));}catch{}
+ try{narration=JSON.parse(fs.readFileSync(path.join(build,'narration.json'),'utf8'));}catch{ /* Use planned durations for silent previews. */ }
  const holdFor=scenePlan=>{
   const measured=narration?.scenes?.find(s=>s.id===scenePlan.id)?.narrationSeconds;
   return Math.max(scenePlan.minSeconds||4,Number(measured)||0);

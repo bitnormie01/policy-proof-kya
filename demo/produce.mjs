@@ -19,7 +19,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
 import {cpuBudget,cgroupCpu,busyProcesses} from './machine.mjs';
 
 /** The length gate: over when the predicted length passes the target by more than max(3 s, 3%). */
@@ -52,7 +51,7 @@ function commandLine(pid){
  */
 export function leftoverWorkers(build){
  const found=[];
- let files=[];try{files=fs.readdirSync(build).filter(f=>f.endsWith('.running'));}catch{return found;}
+ let files;try{files=fs.readdirSync(build).filter(f=>f.endsWith('.running'));}catch{return found;}
  for(const file of files){
   let record;try{record=JSON.parse(fs.readFileSync(path.join(build,file),'utf8'));}catch{continue;}
   if(record.pid&&alive(Number(record.pid)))continue;
@@ -67,7 +66,6 @@ export function leftoverWorkers(build){
 }
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return null;}};
-const sha256=file=>{try{return createHash('sha256').update(fs.readFileSync(file)).digest('hex');}catch{return '';}};
 const fileStamp=file=>{try{const s=fs.statSync(file);return {size:s.size,mtime:s.mtimeMs};}catch{return null;}};
 
 function parseArgs(argv){

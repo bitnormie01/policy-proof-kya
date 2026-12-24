@@ -195,9 +195,9 @@ async function produce(args){
  const logFile=path.join(logs,'produce.log');
  if(s.state==='running'){
   console.log(`Attaching to the running produce job (pid ${s.pid}, started ${s.startedAt}).${args.length?' Its own options stay; these are ignored: '+args.join(' '):''}`);
-  try{const text=fs.readFileSync(logFile,'utf8');const lines=text.split('\n');process.stdout.write(lines.slice(-15).join('\n'));offset=Buffer.byteLength(text);}catch{}
+  try{const text=fs.readFileSync(logFile,'utf8');const lines=text.split('\n');process.stdout.write(lines.slice(-15).join('\n'));offset=Buffer.byteLength(text);}catch{ /* Log reads are best effort while the worker runs. */ }
  }else{
-  try{offset=fs.statSync(logFile).size;}catch{}
+  try{offset=fs.statSync(logFile).size;}catch{ /* Log reads are best effort while the worker runs. */ }
   start('produce',args);
   if(s.state==='died')console.log('The last produce job died without finishing; this new one resumes it (every step skips work that is current).');
  }
@@ -207,11 +207,11 @@ async function produce(args){
    const fd=fs.openSync(logFile,'r');const size=fs.fstatSync(fd).size;
    if(size>offset){const buf=Buffer.alloc(size-offset);fs.readSync(fd,buf,0,buf.length,offset);process.stdout.write(buf);offset=size;}
    fs.closeSync(fd);
-  }catch{}
+  }catch{ /* Log reads are best effort while the worker runs. */ }
   const now=state('produce');
   if(now.state!=='running'){
    await new Promise(r=>setTimeout(r,200));
-   try{const text=fs.readFileSync(logFile);if(text.length>offset)process.stdout.write(text.subarray(offset));}catch{}
+   try{const text=fs.readFileSync(logFile);if(text.length>offset)process.stdout.write(text.subarray(offset));}catch{ /* Log reads are best effort while the worker runs. */ }
    process.exit(now.state==='done'?0:Number.isInteger(now.exitCode)&&now.exitCode>0?now.exitCode:1);
   }
   await new Promise(r=>setTimeout(r,1000));

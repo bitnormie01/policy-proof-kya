@@ -1,3 +1,4 @@
+import {stripVTControlCharacters} from 'node:util';
 // build-system demo-studio recorder (kit-only; not part of the vendored real-demo-video snapshot).
 // Finds a Chromium for the recorder from a source that works, and makes sure Playwright's own ffmpeg
 // (which recordVideo needs) exists. capture.mjs calls resolveChromium() and ensurePlaywrightFfmpeg().
@@ -43,7 +44,7 @@ export function cacheDir(){
 const log=message=>console.log(`[browser] ${message}`);
 // The line of a failed command's output that says why (not a closing brace of a stack dump).
 const why=result=>{
- const lines=String(`${result.stderr||''}\n${result.stdout||''}`).split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+ const lines=stripVTControlCharacters(`${result.stderr||''}\n${result.stdout||''}`).split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
  return lines.find(l=>/error|failed|denied|forbidden|\b40[0-9]\b|ECONN|ENOTFOUND|ETIMEDOUT/i.test(l))||lines.filter(l=>!/^[\]}),]+$/.test(l)).pop()||String(result.error||'no output');
 };
 const exists=file=>{try{return fs.statSync(file).isFile();}catch{return false;}};
@@ -75,7 +76,7 @@ const LAYOUTS={
 };
 function installedPath(root,browser,version){
  const dir=path.join(root,browser);
- let entries=[];try{entries=fs.readdirSync(dir);}catch{return null;}
+ let entries;try{entries=fs.readdirSync(dir);}catch{return null;}
  for(const entry of entries.filter(e=>e.endsWith(`-${version}`))){
   const found=LAYOUTS[browser].map(parts=>path.join(dir,entry,...parts)).find(exists);
   if(found)return found;
@@ -95,7 +96,7 @@ function launches(executablePath,project){
   env:{...process.env,DEMO_BROWSER_CANDIDATE:executablePath||''}});
  if(r.status===0)return {ok:true};
  // The browser's own complaint (a missing library) if it printed one, else the first line of Playwright's error.
- const lines=String(`${r.stderr||''}\n${r.stdout||''}`).replace(/\x1b\[[0-9;]*m/g,'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+ const lines=stripVTControlCharacters(`${r.stderr||''}\n${r.stdout||''}`).split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
  const first=r.error?.code==='ETIMEDOUT'?'no answer within 45 s':
   lines.find(l=>/error while loading shared libraries|cannot open shared object|\[err\]/i.test(l))||lines[0]||String(r.error||`exit ${r.status}`);
  let missing=[];
@@ -119,7 +120,7 @@ export async function resolveChromium({project=process.cwd(),install=true,verify
  const {require,browsers}=playwrightCore(project);
  const version=browsers.find(b=>b.name==='chromium').browserVersion;
  const pick=(source,executablePath)=>{log(`chromium ${version} from ${source}: ${executablePath??"Playwright's default"}`);return {executablePath,source,version};};
- let verified=null;try{verified=JSON.parse(fs.readFileSync(verifiedFile(),'utf8'));}catch{}
+ let verified=null;try{verified=JSON.parse(fs.readFileSync(verifiedFile(),'utf8'));}catch{ /* No cached browser entry. */ }
  const stillVerified=executablePath=>!verify&&verified&&verified.version===version&&verified.executablePath&&verified.executablePath===executablePath&&exists(executablePath);
  // Accept a candidate only once it launches (install:false never launches: --check only looks).
  const accept=(source,executablePath)=>{

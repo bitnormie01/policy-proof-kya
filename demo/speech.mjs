@@ -50,7 +50,7 @@ for(const scene of plan.scenes){
     fs.writeFileSync(file,Buffer.from(await response.arrayBuffer()));fs.writeFileSync(meta,JSON.stringify({hash,model,voice}));
    }else if(!cached){
     try{speakLocally(text,file);}
-    catch(error){throw new Error(`System voice failed: ${String(error.stderr||error.message).trim().split('\n')[0]} Windows uses installed SAPI voices, macOS uses say, Linux needs espeak-ng.`);}
+    catch(error){throw new Error(`System voice failed: ${String(error.stderr||error.message).trim().split('\n')[0]} Windows uses installed SAPI voices, macOS uses say, Linux needs espeak-ng.`, {cause:error});}
     fs.writeFileSync(meta,JSON.stringify({hash,voice:systemVoice||'default'}));
    }
   }

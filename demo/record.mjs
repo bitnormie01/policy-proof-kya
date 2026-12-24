@@ -47,12 +47,12 @@ async function run({page,scene,pointer}) {
     await page.goto('about:blank');
     const html=marked.parse(readme);
     await page.setContent(`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>${style}</style><header><b>${project}</b> README.md &nbsp; / &nbsp; Stellar Testnet &nbsp; · &nbsp; Repository evidence</header><main>${html}</main>`);
-    await page.evaluate(()=>document.querySelectorAll('img').forEach(el=>el.remove()));
+    await page.evaluate(()=>globalThis.document.querySelectorAll('img').forEach(el=>el.remove()));
     await focus(text,1450);
   }
   const shot = (id,fn) => scene(id,fn,{reset:async()=>{await page.goto('about:blank');await setup(id)}});
   await shot('s0',async()=>{await showCard(page,'title',{project,claim});await see(claim)});
-  async function setup(id) {
+  async function setup(_id) {
     await app();
   }
   await shot('s1', async()=>{
