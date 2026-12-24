@@ -1,0 +1,85 @@
+{
+  "title": "Policy-Proof KYA",
+  "baseUrl": "https://bitnormie01.github.io/policy-proof-kya/",
+  "viewport": {
+    "width": 1360,
+    "height": 765
+  },
+  "layout": "framed",
+  "targetSeconds": 90,
+  "disclosures": [
+    "Public Stellar Testnet examples and prior results",
+    "synthetic voice Kokoro af_heart",
+    "no sped-up footage"
+  ],
+  "scenes": [
+    {
+      "id": "s0",
+      "title": "Policy-Proof KYA",
+      "minSeconds": 6.7,
+      "retakes": 3,
+      "sentences": [
+        "A buyer shows you a spending limit.",
+        "Would you let it run a tab?"
+      ]
+    },
+    {
+      "id": "s1",
+      "title": "Credit for an agent",
+      "minSeconds": 19,
+      "retakes": 3,
+      "sentences": [
+        "Imagine an online shop that sells reports to software agents.",
+        "The buyer wants three reports now and one bill later.",
+        "A valid signature tells the shop who can authorize a payment.",
+        "It leaves open who else can empty the account."
+      ]
+    },
+    {
+      "id": "s2",
+      "title": "One limit, two keys",
+      "minSeconds": 24.3,
+      "retakes": 3,
+      "sentences": [
+        "Look at the two keys in this recorded Testnet example.",
+        "The first key has a spending cap.",
+        "A second key can move much more from the very same balance.",
+        "The shop checks every rule before extending credit.",
+        "It refuses even the capped key because the other one leaves the shop exposed."
+      ]
+    },
+    {
+      "id": "s3",
+      "title": "Three reports on one tab",
+      "minSeconds": 19,
+      "retakes": 3,
+      "sentences": [
+        "Compare that with the earlier purchase in the recorded run.",
+        "Three reports settled together for three tenths of a test dollar.",
+        "Later the owner revoked the agent with another bill outstanding.",
+        "The shop could no longer collect that last tenth."
+      ]
+    },
+    {
+      "id": "s4",
+      "title": "What the shop knows",
+      "minSeconds": 13.8,
+      "retakes": 3,
+      "sentences": [
+        "The shop needs enough account history to evaluate previous permissions.",
+        "Missing evidence can mean declining a sale.",
+        "Even a passing check cannot guarantee that a future bill will settle."
+      ]
+    },
+    {
+      "id": "s5",
+      "title": "Try it yourself",
+      "minSeconds": 5.2,
+      "retakes": 3,
+      "sentences": [
+        "Scan for the account checker and inspect the public examples yourself."
+      ]
+    }
+  ],
+  "generatedFrom": "docs/demo/2026-12-24-demo-script.md@sha256:1bab9056d46fb6d42c8780fbd949d3b86ef11a635baaf35e97003c90aa1c973c"
+}
